@@ -7,7 +7,7 @@
 
     <groupId>io.github.tabforgeai</groupId>
     <artifactId>tabforge-ai</artifactId>
-    <version>4.0.0</version>
+    <version>4.0.1</version>
     <packaging>jar</packaging>
 
     <name>TabForge AI</name>
@@ -34,7 +34,7 @@
         <connection>scm:git:https://github.com/tabforgeai/tabforge-ai.git</connection>
         <developerConnection>scm:git:https://github.com/tabforgeai/tabforge-ai.git</developerConnection>
         <url>https://github.com/tabforgeai/tabforge-ai</url>
-        <tag>v4.0.0</tag>
+        <tag>v4.0.1</tag>
     </scm>
 
     <properties>
@@ -192,6 +192,27 @@
             <groupId>dev.langchain4j</groupId>
             <artifactId>langchain4j-milvus</artifactId>
             <optional>true</optional>
+        </dependency>
+
+        <!--
+            Gson is a REQUIRED runtime dependency, not an optional one.
+
+            EasyAI.extractErrorMessage(Throwable) parses a provider's JSON error body with it, and
+            ExtractionEngine holds a static final Gson, so EasyAI.extract(...).from(...) cannot even
+            initialise without it.
+
+            Until 4.0.1 it was never declared here. It still reached the compiler, because the
+            OPTIONAL langchain4j-milvus drags it in (milvus-sdk-java -> gson), and optional
+            dependencies are on OUR compile classpath. But they are not transitive, so an
+            application that uses only chat and tools — the documented default — received no gson,
+            and the first provider error (wrong key, rate limit) died with
+            NoClassDefFoundError: com/google/gson/JsonParser, thrown from inside a catch block.
+            Verified in a clean WAR with no RAG and no Milvus.
+        -->
+        <dependency>
+            <groupId>com.google.code.gson</groupId>
+            <artifactId>gson</artifactId>
+            <version>2.13.1</version>
         </dependency>
 
         <!-- Provided -->
