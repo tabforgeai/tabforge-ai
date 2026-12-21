@@ -48,17 +48,35 @@ ALLOWED=(
     'dev.langchain4j.store.embedding.milvus'
 )
 
+# Every Maven step logs to a file and prints the tail of it when it fails. A gate that goes red
+# without saying why is the first thing a team switches off.
+rm -rf "$WORK"
+mkdir -p "$WORK"
+
+run_mvn() {
+    local label="$1" dir="$2" log="$WORK/$3"
+    shift 3
+    if ! (cd "$dir" && mvn -B -ntp "$@" > "$log" 2>&1); then
+        echo "FAIL: $label"
+        echo "--- last 40 lines of $log:"
+        tail -40 "$log"
+        exit 1
+    fi
+}
+
 echo "==> Resolving the library version"
-VERSION="$(cd "$ROOT" && mvn -q -B -ntp help:evaluate -Dexpression=project.version -DforceStdout)"
+run_mvn "could not read the project version" "$ROOT" version.log \
+    -q help:evaluate -Dexpression=project.version -DforceStdout
+VERSION="$(tr -d '\r\n' < "$WORK/version.log")"
+[ -n "$VERSION" ] || { echo "FAIL: the project version came back empty"; exit 1; }
 echo "    $VERSION"
 
 echo "==> Installing the library into the local repository"
-(cd "$ROOT" && mvn -q -B -ntp clean install -DskipTests)
+run_mvn "the library itself did not build" "$ROOT" install.log -q clean install -DskipTests
 
 echo "==> Resolving what a consumer receives"
-rm -rf "$WORK"
-(cd "$CHECK_DIR" && mvn -q -B -ntp -Dtabforge.version="$VERSION" \
-    dependency:copy-dependencies -DoutputDirectory="$WORK/cp")
+run_mvn "could not resolve the consumer view" "$CHECK_DIR" resolve.log \
+    -q -Dtabforge.version="$VERSION" dependency:copy-dependencies -DoutputDirectory="$WORK/cp"
 
 JAR="$ROOT/target/tabforge-ai-$VERSION.jar"
 [ -f "$JAR" ] || { echo "FAIL: $JAR was not built"; exit 1; }
