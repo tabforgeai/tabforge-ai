@@ -9,7 +9,7 @@ A Jakarta EE library with two independent modules:
 - **EasyAI** — add AI assistants, chatbots, RAG, autonomous agents, persistent vector store (Milvus), structured extraction, a voice channel (speech in/out), probability-based decisions, live event streaming, and ambient activity memory to Jakarta EE apps
 - **DynTabs** — multi-tab PrimeFaces UI with a custom CDI scope per tab (@TabScoped)
 
-Target runtime: Jakarta EE (CDI, EJB, GlassFish, WildFly, Payara). Also works in plain Java (no container needed).
+Target runtime: Jakarta EE 11 (CDI, EJB, JSF). Verified on GlassFish 8; other Jakarta EE 11 servers are expected to work but have not been tried. Also works in plain Java (no container needed).
 
 ---
 

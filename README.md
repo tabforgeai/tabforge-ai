@@ -12,7 +12,7 @@ TabForge AI is a Jakarta EE library with two independent modules:
 - **DynTabs** — multi-tab PrimeFaces UI with a proper CDI scope per tab
 - **EasyAI** — add AI assistants and chatbots to your app in minutes
 
-Both are designed for real Jakarta EE applications: CDI, EJB, PrimeFaces, GlassFish, WildFly, Payara.
+Both are designed for real Jakarta EE applications: CDI, EJB, PrimeFaces. Built and verified on GlassFish 8 — see [Requirements and tested configuration](#requirements-and-tested-configuration).
 
 ---
 
@@ -273,7 +273,7 @@ If you are building on Jakarta EE, Spring AI is simply the wrong tool — it req
 
 | | EasyAI | Spring AI |
 |---|---|---|
-| **Target runtime** | Jakarta EE — CDI, EJB, GlassFish, WildFly, Payara | Spring Boot / Spring context |
+| **Target runtime** | Jakarta EE — CDI, EJB, JSF | Spring Boot / Spring context |
 | **Tool registration** | Opt-in — mark methods with `@EasyTool` and pass any POJO or EJB to `.withTools()`; only annotated methods are callable | `@Tool` on each method, or a per-method `MethodToolCallback` |
 | **EJB bean as tool** | Built-in — `@Stateless`, `@Stateful`, `@Singleton` work as-is, container services preserved | Not supported |
 | **AI config** | Single `easyai.properties` file + `EasyAI.configure()` | `application.properties` + Spring bean wiring |
@@ -295,12 +295,72 @@ EasyAI also works outside Jakarta EE — plain Java, unit tests, standalone apps
 
 ---
 
-## Requirements
+## Testing without a live model
 
-- Java 21+
-- Jakarta EE 11+ (CDI 4, EJB 4)
-- PrimeFaces 16+ *(DynTabs module only)* — 16.0.1 is the version this release is built and tested against. PrimeFaces 16 dropped the `javax.*` artifacts, so the dependency no longer takes `<classifier>jakarta</classifier>`
-- LangChain4J 1.23.0 *(included transitively)*
+Nothing here needs a running provider, an API key or a network. The library's own suite is **296
+tests** and the two that do talk to a provider carry `@EnabledIfEnvironmentVariable` and skip
+themselves — which is why CI needs no secrets.
+
+**Assistants and chat: inject a model.** `withChatModel(...)` takes any LangChain4J `ChatModel`, so a
+mock or a stub goes in exactly where the real one would:
+
+```java
+Conversation chat = EasyAI.chat()
+        .withChatModel(mockModel)
+        .build();
+```
+
+**Flows: assert the order, not the prose.** A `flow()` step is an ordinary lambda, so you test a
+pipeline by writing a different step — no mocking framework involved. This is a real test from the
+suite, shortened:
+
+```java
+FlowContext out = EasyAI.flow()
+        .step("understand", ctx -> new OrderRequest("watch", 3))   // stand-in for an LLM extract
+        .step("checkStock", ctx -> ctx.get("understand", OrderRequest.class).qty() <= 5
+                ? "IN_STOCK" : "LOW")
+        .step("summarize",  ctx -> "Ordered " + ctx.get("understand", OrderRequest.class).qty()
+                + " (" + ctx.get("checkStock", String.class) + ")")
+        .build()
+        .run("order 3 watches");
+
+assertThat(out.result()).isEqualTo("Ordered 3 (IN_STOCK)");
+assertThat(out.get("checkStock", String.class)).isEqualTo("IN_STOCK");
+```
+
+That is the practical difference between a flow and an agent loop: **the invariant you care about —
+stock is checked before anything is charged — is an assertion, not a hope about what the model will
+decide.** Each step is a pure function of its `FlowContext`, so it is also testable on its own by
+building a context with a canned prior result.
+
+**Decisions: the threshold is your code.** `decide()` returns a probability and the `if` lives in the
+caller, so the branch is testable with a number instead of a model.
+
+More, including per-step event assertions: `docs/easyai_guide.txt` — "What a flow buys you over an
+agent loop" and the testing notes under each builder.
+
+---
+
+## Requirements and tested configuration
+
+Two columns on purpose. **Required** is what the library compiles and is built against. **Verified**
+is what has actually been deployed and exercised — not what is expected to work.
+
+| | Required | Verified |
+|---|---|---|
+| Java | 21+ | 21 (build and tests run on JDK 21 in CI) |
+| Jakarta EE | 11+ (CDI 4, EJB 4) | 11 |
+| PrimeFaces *(DynTabs only)* | 16+ | 16.0.1 |
+| LangChain4J | 1.23.0 *(transitive)* | 1.23.0 |
+| Application server | any Jakarta EE 11 server | **GlassFish 8 only** |
+
+**On application servers, plainly:** every release so far has been deployed and exercised on
+**GlassFish 8**. Nothing in the library is written against a particular server — it uses CDI, EJB and
+JSF as specified — so WildFly and Payara are expected to work, but we have not run them and will not
+claim them until we have. If you deploy on one, an issue report either way is genuinely useful.
+
+PrimeFaces 16 dropped the `javax.*` artifacts, so the dependency no longer takes
+`<classifier>jakarta</classifier>`.
 
 ---
 
