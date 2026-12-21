@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+                             http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>io.github.tabforgeai.check</groupId>
+    <artifactId>consumer-check</artifactId>
+    <version>1.0</version>
+    <packaging>pom</packaging>
+
+    <name>TabForge AI consumer view</name>
+    <description>
+        Not a real project. It exists to answer one question: what does an application actually
+        receive when it declares tabforge-ai and nothing else?
+
+        That is not the same as the library's own build. Dependencies marked &lt;optional&gt; sit on
+        the library's compile classpath but are NOT passed on to consumers — which is exactly how
+        Gson came to be imported in the source, declared in no POM, and missing from every
+        chat-and-tools application for four major releases.
+
+        check.sh resolves this POM, puts the result on a classpath, and runs jdeps over the
+        published jar. Anything unresolved that is not on the allowlist is an undeclared dependency.
+    </description>
+
+    <properties>
+        <!-- Supplied by check.sh from the library's own project.version. -->
+        <tabforge.version>0</tabforge.version>
+    </properties>
+
+    <dependencies>
+        <!-- The subject. Its transitive, non-optional dependencies are what a consumer gets. -->
+        <dependency>
+            <groupId>io.github.tabforgeai</groupId>
+            <artifactId>tabforge-ai</artifactId>
+            <version>${tabforge.version}</version>
+        </dependency>
+
+        <!--
+            The two 'provided' artifacts a real deployment supplies. Declared as compile here only
+            so they get copied onto the classpath jdeps inspects; without them every PrimeFaces and
+            JPA reference would be reported as missing and drown the real signal.
+
+            These versions must track the library's own POM. If they drift, the check still works —
+            package names do not move between minor versions — but fix the drift when you notice it.
+        -->
+        <dependency>
+            <groupId>org.primefaces</groupId>
+            <artifactId>primefaces</artifactId>
+            <version>16.0.1</version>
+        </dependency>
+        <dependency>
+            <groupId>org.eclipse.persistence</groupId>
+            <artifactId>eclipselink</artifactId>
+            <version>4.0.4</version>
+        </dependency>
+
+        <!--
+            jakarta.platform:jakarta.jakartaee-api is deliberately NOT here: at 11.0.0 it is an empty
+            aggregator (8 entries, no classes), so adding it would change nothing. The jakarta.*
+            packages are allowlisted in check.sh instead, on the grounds that a Jakarta EE 11
+            container supplies them.
+        -->
+    </dependencies>
+</project>

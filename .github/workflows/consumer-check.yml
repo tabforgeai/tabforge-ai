@@ -1,0 +1,48 @@
+name: consumer check
+
+# Answers one question the ordinary build cannot: does the published jar reference anything an
+# application does not actually receive when it declares tabforge-ai and nothing else?
+#
+# The library's own build is not that view. Dependencies marked <optional> are on its compile
+# classpath but are not passed to consumers — which is how Gson stayed imported in the source,
+# declared in no POM, and absent from every chat-and-tools application for four major releases,
+# with 293 green tests the whole time.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  consumer-check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # The script installs the library, resolves the consumer view from
+      # .github/consumer-check/pom.xml, and runs jdeps over the jar. It fails with the offending
+      # package and the packages that need it. Also runnable locally in Git Bash before a release:
+      #   .github/consumer-check/check.sh
+      - name: What does a consumer actually get
+        run: bash .github/consumer-check/check.sh
+
+      - name: Upload the jdeps output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jdeps-output
+          path: .github/consumer-check/target/jdeps.txt
+          retention-days: 7
