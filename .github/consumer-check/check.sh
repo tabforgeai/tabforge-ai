@@ -78,10 +78,16 @@ jdeps --multi-release 21 -cp "$CP" "$(to_jvm_path "$JAR")" > "$WORK/jdeps.txt" 2
     echo "FAIL: jdeps itself failed"; cat "$WORK/jdeps.txt"; exit 1;
 }
 
+# Our own top-level packages, read out of the jar rather than written down here. Hardcoding them
+# would make this gate pass silently the day someone adds a new root package: references from it
+# would simply fall outside the filter. The list follows the code instead.
+OWN_ROOTS="$(jar tf "$(to_jvm_path "$JAR")" | grep '\.class$' | cut -d/ -f1 | sort -u | paste -sd'|' -)"
+echo "    our own packages: ${OWN_ROOTS//|/, }"
+
 # jdeps prints one line per source-package -> target-package edge, with 'not found' where the target
 # could not be resolved. Keep only edges whose SOURCE is one of our own packages, so unresolved
 # references between third-party jars are not our problem.
-awk '/not found/ && $1 ~ /^(dyntabs|model|security)/ {print $3}' "$WORK/jdeps.txt" \
+awk -v roots="^($OWN_ROOTS)(\\\\.|$)" '/not found/ && $1 ~ roots {print $3}' "$WORK/jdeps.txt" \
     | sort -u > "$WORK/unresolved.txt"
 
 UNEXPECTED=""
