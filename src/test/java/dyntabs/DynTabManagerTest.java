@@ -367,21 +367,10 @@ class DynTabManagerTest {
      */
     @Test
     void addTab_copiesTrackActivityToRecycledSlot() throws Exception {
-        // addTab() consults config.getMaxNumberOfTabs(); inject a minimal config into the tracker.
-        DynTabConfig config = new DynTabConfig() {
-            @Override
-            public List<String> getInitialTabNames() {
-                return List.of();
-            }
-
-            @Override
-            public int getMaxNumberOfTabs() {
-                return 7;
-            }
-        };
-        Field configField = DynTabTracker.class.getDeclaredField("config");
-        configField.setAccessible(true);
-        configField.set(tracker, config);
+        // addTab() consults DynTabConfig.getMaxNumberOfTabs(). Since 4.1.0 the tracker resolves that
+        // through Instance<DynTabConfig> and falls back to a built-in default of 7 when there is
+        // none, so a tracker built outside a container needs nothing injected here. Before 4.1.0
+        // this test had to reflect a DynTabConfig into a private field.
 
         // A registered tab that opted into activity tracking, with a stub bean (no CDI container needed).
         DynTab toAdd = new DynTab("ignored", "orders.xhtml");

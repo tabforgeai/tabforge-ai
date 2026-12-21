@@ -148,4 +148,57 @@ class DynTabTrackerTest {
         assertThat(tracker.getActiveTabList()).hasSize(1);
         assertThat(tracker.getActiveTabList().get(0).getId()).isEqualTo("r0");
     }
+
+    // ---------------------------------------------------------------
+    // DynTabConfig resolution (4.1.0: Instance<DynTabConfig>)
+    // ---------------------------------------------------------------
+
+    /**
+     * With no DynTabConfig available at all — which is what a deployment that only uses the AI
+     * features looks like, and also what {@code new DynTabTracker()} looks like here — the tracker
+     * must fall back to the built-in default instead of throwing.
+     *
+     * <p>Before 4.1.0 this situation could not even be reached: the container refused to deploy
+     * with {@code WELD-001408: Unsatisfied dependencies for type DynTabConfig}.</p>
+     */
+    @Test
+    void config_withNoConfigAvailable_fallsBackToTheBuiltInDefault() {
+        DynTabTracker fresh = new DynTabTracker();
+
+        assertThat(fresh.getMaxNumberOfTabs()).isEqualTo(7);
+        assertThat(fresh.getNumberOfTabsDefined()).isEqualTo(7);
+    }
+
+    /**
+     * The fallback must never be registered as a CDI bean. If it were, every application that
+     * already provides its own DynTabConfig subclass would start failing deployment with an
+     * ambiguous-dependency error — the headless case fixed by breaking all the working ones.
+     *
+     * <p>Asserting on the annotation rather than on container behaviour keeps this a unit test; the
+     * container-level proof is the headless probe WAR in the release procedure.</p>
+     */
+    @Test
+    void config_builtInDefaultIsVetoedSoItCanNeverBecomeABean() throws Exception {
+        Class<?> fallback = Class.forName("dyntabs.DynTabTracker$NoTabsConfig");
+
+        assertThat(fallback.isAnnotationPresent(jakarta.enterprise.inject.Vetoed.class))
+                .as("the fallback DynTabConfig must be @Vetoed")
+                .isTrue();
+        assertThat(DynTabConfig.class).isAssignableFrom(fallback);
+    }
+
+    /**
+     * The default opens no tabs. A deployment without a configuration has no business guessing
+     * which tab the application wanted.
+     */
+    @Test
+    void config_builtInDefaultOpensNoTabs() throws Exception {
+        Class<?> fallback = Class.forName("dyntabs.DynTabTracker$NoTabsConfig");
+        java.lang.reflect.Constructor<?> ctor = fallback.getDeclaredConstructor();
+        ctor.setAccessible(true);
+        DynTabConfig config = (DynTabConfig) ctor.newInstance();
+
+        assertThat(config.getInitialTabNames()).isEmpty();
+        assertThat(config.getMaxNumberOfTabs()).isEqualTo(7);
+    }
 }

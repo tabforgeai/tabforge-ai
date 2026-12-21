@@ -6,7 +6,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import jakarta.annotation.PostConstruct;
+import jakarta.enterprise.inject.Instance;
+import jakarta.enterprise.inject.Vetoed;
 import jakarta.faces.view.ViewScoped;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
@@ -48,8 +52,102 @@ public class DynTabTracker implements Serializable {
     @Inject
     private DynTabRegistry registry;
 
+    /**
+     * The application's {@link DynTabConfig}, looked up on demand instead of injected directly.
+     *
+     * <p><b>Why {@code Instance} and not a plain {@code @Inject DynTabConfig}.</b> This bean is
+     * {@code @Named @ViewScoped}, and the library ships a {@code beans.xml} with
+     * {@code bean-discovery-mode="all"}, so the container turns this class into a bean in
+     * <em>every</em> deployment that carries the jar — including one that never renders a tab.
+     * CDI validates all injection points at boot, so a plain injection point made an application
+     * that only uses the AI half fail to deploy with
+     * {@code WELD-001408: Unsatisfied dependencies for type DynTabConfig} until it wrote a
+     * {@code DynTabConfig} subclass it had no use for.</p>
+     *
+     * <p>The analogy: a plain injection point is a door that will not open unless you hand over a
+     * form, even when you only came to read the notice board. {@code Instance} is a door that lets
+     * you in and asks for the form only if you actually want to go into the tabbed area.</p>
+     *
+     * <p>Unsatisfied means "this deployment has no tabs", which is now a supported situation and
+     * falls back to {@link #DEFAULT_CONFIG}. Ambiguous (two subclasses) is still a genuine
+     * application error, and {@link Instance#get()} reports it with CDI's own message.</p>
+     *
+     * @since 4.1.0
+     */
     @Inject
-    private DynTabConfig config;
+    private Instance<DynTabConfig> configSource;
+
+    /**
+     * Cached result of resolving {@link #configSource}.
+     *
+     * <p>Deliberately {@code transient}: this bean is {@code @ViewScoped} and therefore
+     * serializable, while a {@code @Dependent}-scoped configuration bean need not be. After
+     * deserialization the field is {@code null} and {@link #config()} resolves it again.</p>
+     */
+    private transient DynTabConfig resolvedConfig;
+
+    /**
+     * Used so the "no configuration found" notice is logged once per class load rather than once
+     * per view, which in a misconfigured JSF application would mean once per page.
+     */
+    private static final AtomicBoolean DEFAULT_CONFIG_REPORTED = new AtomicBoolean(false);
+
+    /**
+     * What a deployment without its own {@link DynTabConfig} gets: no tabs at startup, and the same
+     * maximum (7) the abstract class has always defaulted to.
+     */
+    private static final DynTabConfig DEFAULT_CONFIG = new NoTabsConfig();
+
+    /**
+     * Returns the configuration to use, resolving it on first use.
+     *
+     * <p>Three outcomes, and they are deliberately different: a configuration bean exists and is
+     * used; none exists and the built-in default applies with one explanatory log line; two or more
+     * exist, which is an application error that CDI reports itself rather than something this
+     * method papers over.</p>
+     *
+     * <p>Also works when the bean was created outside a container — a plain
+     * {@code new DynTabTracker()} in a unit test leaves {@code configSource} null and gets the
+     * default, so the tab-counting accessors are testable without CDI.</p>
+     *
+     * @return the application's configuration, or the built-in default when there is none
+     */
+    private DynTabConfig config() {
+        if (resolvedConfig == null) {
+            if (configSource == null || configSource.isUnsatisfied()) {
+                if (DEFAULT_CONFIG_REPORTED.compareAndSet(false, true)) {
+                    log.warn("No DynTabConfig bean was found, so no tabs will open at startup and "
+                            + "the maximum stays at {}. If this application uses DynTabs, provide an "
+                            + "@ApplicationScoped subclass of DynTabConfig and override "
+                            + "getInitialTabNames(). If it only uses the AI features, this message "
+                            + "is expected and can be ignored.", DEFAULT_CONFIG.getMaxNumberOfTabs());
+                }
+                resolvedConfig = DEFAULT_CONFIG;
+            } else {
+                resolvedConfig = configSource.get();
+            }
+        }
+        return resolvedConfig;
+    }
+
+    /**
+     * The fallback configuration: a deployment that carries the library but has no tabs.
+     *
+     * <p>{@code @Vetoed} matters more than it looks. Without it this class would itself be
+     * discovered as a {@code DynTabConfig} bean (the library's {@code beans.xml} discovers
+     * everything), and every application that already has its own subclass would start failing
+     * deployment with an ambiguous-dependency error — fixing the headless case by breaking all the
+     * working ones.</p>
+     */
+    @Vetoed
+    private static final class NoTabsConfig extends DynTabConfig {
+
+        /** @return an empty list: nothing opens at startup. */
+        @Override
+        public List<String> getInitialTabNames() {
+            return List.of();
+        }
+    }
 
     /**
      * The number of tabs that are currently active (visible on screen).
@@ -113,7 +211,7 @@ public class DynTabTracker implements Serializable {
         log.info("Tracker init()");
 
         // Get the initial tab names from the configuration
-        List<String> initialTabNames = config.getInitialTabNames();
+        List<String> initialTabNames = config().getInitialTabNames();
         log.info("Tracker init(), initialTabNames = {}", initialTabNames);
 
         for (String tabName : initialTabNames) {
@@ -219,7 +317,7 @@ public class DynTabTracker implements Serializable {
      * @return the total number of tab slots (active + placeholder)
      */
     public int getNumberOfTabsDefined() {
-        return config.getMaxNumberOfTabs();
+        return config().getMaxNumberOfTabs();
     }
 
     /**
@@ -229,6 +327,6 @@ public class DynTabTracker implements Serializable {
      * @return the maximum number of open tabs allowed
      */
     public Integer getMaxNumberOfTabs() {
-        return config.getMaxNumberOfTabs();
+        return config().getMaxNumberOfTabs();
     }
 }
