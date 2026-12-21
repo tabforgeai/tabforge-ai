@@ -1,0 +1,56 @@
+name: build
+
+# Why this exists: until 4.0.1 nothing ever built this project outside the maintainer's machine.
+# A dependency that was imported in the source but declared in no POM survived four major releases
+# because every local build happened to have it on the classpath. A clean runner does not.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: JDK ${{ matrix.java }}
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # Starting with 21 alone, which is what maven.compiler.release targets.
+        # Adding 25 is deliberately NOT done yet: Mockito 5.14.2 pulls Byte Buddy 1.15.4, which
+        # predates JDK 25 and refuses class files it does not know. That would turn CI red on its
+        # first run for a reason that has nothing to do with this library's code. Bump the test
+        # stack first, verify locally, then widen the matrix.
+        java: [ '21' ]
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ matrix.java }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+
+      # verify, not test: it also runs the javadoc and source jars that a release publishes, so a
+      # javadoc that no longer builds fails here instead of during `mvn deploy -Prelease`.
+      # No secrets are needed or used. The two integration tests carry
+      # @EnabledIfEnvironmentVariable and skip themselves when GROQ_API_KEY / EASYAI_IT are absent,
+      # which on a runner they always are.
+      - name: Build and test
+        run: mvn -B -ntp clean verify
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports-jdk${{ matrix.java }}
+          path: target/surefire-reports/
+          retention-days: 7

@@ -2,6 +2,9 @@
 
 ![TabForge AI](docs/images/TabForge_AI_Logo_128_128_transparent.png)
 
+[![build](https://github.com/tabforgeai/tabforge-ai/actions/workflows/build.yml/badge.svg)](https://github.com/tabforgeai/tabforge-ai/actions/workflows/build.yml)
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.tabforgeai/tabforge-ai.svg?label=Maven%20Central)](https://central.sonatype.com/artifact/io.github.tabforgeai/tabforge-ai)
+
 **Dynamic tabs and AI for Jakarta EE applications — without the boilerplate.**
 
 TabForge AI is a Jakarta EE library with two independent modules:
