@@ -2,8 +2,10 @@ package dyntabs.ai;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import dev.langchain4j.agent.tool.ToolSpecification;
 import dev.langchain4j.memory.ChatMemory;
@@ -12,8 +14,10 @@ import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.rag.content.retriever.ContentRetriever;
 import dev.langchain4j.service.AiServices;
 import dev.langchain4j.service.tool.ToolExecutor;
+import dev.langchain4j.service.tool.ToolProviderResult;
 import dyntabs.ai.activity.ActivityContext;
 import dyntabs.ai.annotation.EasyAIAssistant;
+import dyntabs.ai.annotation.EasyGuard;
 import dyntabs.ai.annotation.EasyRAG;
 import dyntabs.ai.assistant.ToolIntrospector;
 import dyntabs.ai.assistant.ToolMethod;
@@ -25,6 +29,9 @@ import dyntabs.ai.rag.DocumentSource;
 import dyntabs.ai.rag.MilvusConfig;
 import dyntabs.ai.rag.MilvusEngine;
 import dyntabs.ai.rag.RagEngine;
+import dyntabs.ai.security.EasyGuardRoles;
+import dyntabs.ai.security.RoleGate;
+import dyntabs.ai.security.ToolGuards;
 
 /**
  * Builder for creating AI assistant proxies from annotated interfaces.
@@ -149,6 +156,12 @@ public class AssistantBuilder<T> {
     // Persistent vector-store RAG (Milvus) — highest priority when set
     private MilvusConfig milvusConfig;
 
+    /**
+     * Where {@code @EasyGuard} gets the caller's roles. Null means "work it out at call time"
+     * ({@link EasyGuardRoles#discover()}); a value here is what {@code withRoles(...)} supplied.
+     */
+    private EasyGuardRoles roleSource;
+
     AssistantBuilder(Class<T> assistantInterface) {
         this.assistantInterface = assistantInterface;
 
@@ -249,6 +262,34 @@ public class AssistantBuilder<T> {
      */
     public AssistantBuilder<T> withChatMemory(ChatMemory chatMemory) {
         this.externalChatMemory = chatMemory;
+        return this;
+    }
+
+    /**
+     * Supplies the role source that {@code @EasyGuard} consults, instead of letting it be discovered.
+     *
+     * <p>Most applications never call this. On a Jakarta Security container the caller is found
+     * automatically, so adding {@code @EasyGuard} to a method is the whole of the work.</p>
+     *
+     * <p>Two cases do need it. An application that authenticates some other way passes its own
+     * adapter; a test passes a lambda, which is how a guarded assistant is tested without a
+     * container and without a live model:</p>
+     *
+     * <pre>{@code
+     * Conversation chat = EasyAI.chat()
+     *         .withChatModel(mockModel)
+     *         .withTools(orderService)
+     *         .withRoles(role -> role.equals("AGENT"))   // an agent, and nothing more
+     *         .build();
+     * }</pre>
+     *
+     * @param roles the role source to use; {@code null} restores automatic discovery
+     * @return this builder
+     * @see dyntabs.ai.annotation.EasyGuard
+     * @since 4.1.0
+     */
+    public AssistantBuilder<T> withRoles(EasyGuardRoles roles) {
+        this.roleSource = roles;
         return this;
     }
 
@@ -564,8 +605,16 @@ public class AssistantBuilder<T> {
                     chatMemoryId -> SystemMessageComposer.compose(systemMessage, activityContext));
         }
 
-        // Tool registration. Opt-in objects expose only @EasyTool methods; escape-hatch
-        // objects expose their whole public surface. Merge both into a single tool map.
+        // Tool registration. Opt-in objects expose only @EasyTool methods; escape-hatch objects
+        // expose their whole public surface.
+        //
+        // The tools then split in two. Unguarded tools are registered statically, exactly as they
+        // always were. A tool carrying @EasyGuard goes through a ToolProvider instead, so its
+        // presence in the catalog is decided per request against the caller's roles: a tool the
+        // caller may not use is not refused, it is ABSENT, and a model cannot name what it was never
+        // shown. Checked with javap before relying on it — LangChain4j 1.25 keeps static tools
+        // (toolSpecifications/toolExecutors) and tool providers (toolProviders) in separate fields
+        // of ToolService, so the two coexist rather than one replacing the other.
         if (!toolObjects.isEmpty() || !allPublicToolObjects.isEmpty()) {
             List<ToolMethod> toolMethods = new ArrayList<>();
             if (!toolObjects.isEmpty()) {
@@ -574,37 +623,34 @@ public class AssistantBuilder<T> {
             if (!allPublicToolObjects.isEmpty()) {
                 toolMethods.addAll(ToolIntrospector.introspectAllPublic(allPublicToolObjects.toArray()));
             }
-            Map<ToolSpecification, ToolExecutor> toolMap = new HashMap<>();
+
+            Map<ToolSpecification, ToolExecutor> openTools = new HashMap<>();
+            Map<ToolSpecification, ToolExecutor> guardedTools = new HashMap<>();
+            Map<String, Set<String>> rolesByTool = new HashMap<>();
 
             for (ToolMethod tm : toolMethods) {
-                toolMap.put(tm.specification(), (toolExecutionRequest, memoryId) -> {
-                    // Pre-step: announce the tool dispatch before it runs (spinner row in a UI).
-                    emitter.stepStarted(tm.specification().name(), toolExecutionRequest.arguments());
-
-                    String result;
-                    Status status;
-                    try {
-                        // Parse arguments from JSON
-                        Object[] args = parseArguments(tm, toolExecutionRequest.arguments());
-                        Object rawResult = tm.method().invoke(tm.targetObject(), args);
-                        result = rawResult != null ? rawResult.toString() : "null";
-                        status = Status.SUCCESS;
-                    } catch (java.lang.reflect.InvocationTargetException e) {
-                        Throwable cause = e.getCause() != null ? e.getCause() : e;
-                        result = "Error executing tool: " + cause.getMessage();
-                        status = Status.ERROR;
-                    } catch (Exception e) {
-                        result = "Error executing tool: " + e.getMessage();
-                        status = Status.ERROR;
-                    }
-
-                    // Post-step: the tool returned — resolve the row to success or error.
-                    emitter.step(tm.specification().name(), result, status);
-                    return result;
-                });
+                ToolExecutor executor = toolExecutor(tm, emitter);
+                EasyGuard guard = tm.method().getAnnotation(EasyGuard.class);
+                if (guard == null) {
+                    openTools.put(tm.specification(), executor);
+                } else {
+                    rolesByTool.put(tm.specification().name(), ToolGuards.requiredRoles(guard, tm));
+                    guardedTools.put(tm.specification(), executor);
+                }
             }
 
-            serviceBuilder.tools(toolMap);
+            if (!openTools.isEmpty()) {
+                serviceBuilder.tools(openTools);
+            }
+
+            if (!guardedTools.isEmpty()) {
+                // Before the model: hand it only the guarded tools this caller may actually use.
+                serviceBuilder.toolProvider(
+                        ToolGuards.provider(guardedTools, rolesByTool, this::resolveRoles));
+
+                // After the model, before the method: the same answer, enforced again.
+                serviceBuilder.toolCallPolicy(new RoleGate(rolesByTool, this::resolveRoles));
+            }
         }
 
         // RAG support - programmatic config takes precedence over @EasyRAG
@@ -627,6 +673,60 @@ public class AssistantBuilder<T> {
         }
 
         return serviceBuilder.build();
+    }
+
+    /**
+     * Builds the executor that actually invokes one tool method and narrates it on the event stream.
+     *
+     * <p>Extracted so that guarded and unguarded tools share one body. They differ only in how they
+     * reach the model — statically or through a per-request provider — and nothing about the call
+     * itself should drift between the two.</p>
+     *
+     * @param tm      the discovered tool method
+     * @param emitter the event stream to narrate on
+     * @return an executor LangChain4j can call
+     */
+    private ToolExecutor toolExecutor(ToolMethod tm, EventEmitter emitter) {
+        return (toolExecutionRequest, memoryId) -> {
+            // Pre-step: announce the tool dispatch before it runs (spinner row in a UI).
+            emitter.stepStarted(tm.specification().name(), toolExecutionRequest.arguments());
+
+            String result;
+            Status status;
+            try {
+                // Parse arguments from JSON
+                Object[] args = parseArguments(tm, toolExecutionRequest.arguments());
+                Object rawResult = tm.method().invoke(tm.targetObject(), args);
+                result = rawResult != null ? rawResult.toString() : "null";
+                status = Status.SUCCESS;
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                result = "Error executing tool: " + cause.getMessage();
+                status = Status.ERROR;
+            } catch (Exception e) {
+                result = "Error executing tool: " + e.getMessage();
+                status = Status.ERROR;
+            }
+
+            // Post-step: the tool returned — resolve the row to success or error.
+            emitter.step(tm.specification().name(), result, status);
+            return result;
+        };
+    }
+
+
+    /**
+     * Resolves the role source, <b>per call</b> rather than once at build time.
+     *
+     * <p>That timing is the point. An assistant is often {@code @ApplicationScoped} and built once at
+     * startup, where there is no caller at all; a role source captured then would answer for nobody,
+     * or worse, for whichever request happened to be building it. Resolving per call also costs
+     * nothing worth measuring next to the model round trip it precedes.</p>
+     *
+     * @return the configured role source, or a freshly discovered one, never {@code null}
+     */
+    private EasyGuardRoles resolveRoles() {
+        return roleSource != null ? roleSource : EasyGuardRoles.discover();
     }
 
     private Object[] parseArguments(ToolMethod tm, String argumentsJson) {

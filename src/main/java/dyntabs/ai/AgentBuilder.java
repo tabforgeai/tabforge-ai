@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import dev.langchain4j.agent.tool.ToolSpecification;
@@ -14,12 +15,16 @@ import dev.langchain4j.service.AiServices;
 import dev.langchain4j.service.tool.ToolExecutor;
 import dyntabs.ai.agent.AgentStep;
 import dyntabs.ai.agent.StepListener;
+import dyntabs.ai.annotation.EasyGuard;
 import dyntabs.ai.assistant.ToolIntrospector;
 import dyntabs.ai.assistant.ToolMethod;
 import dyntabs.ai.event.EasyAIEvent.Source;
 import dyntabs.ai.event.EasyAIEvent.Status;
 import dyntabs.ai.event.EasyAIListener;
 import dyntabs.ai.event.EventEmitter;
+import dyntabs.ai.security.EasyGuardRoles;
+import dyntabs.ai.security.RoleGate;
+import dyntabs.ai.security.ToolGuards;
 
 /**
  * Builder for creating an {@link EasyAgent} that autonomously plans and
@@ -68,6 +73,11 @@ public class AgentBuilder {
     private EasyAIListener eventListener;
     private final EasyAIConfig.Builder configOverrides = EasyAIConfig.builder();
     private ChatModel externalModel;
+
+    /**
+     * Where {@code @EasyGuard} gets the caller roles; null means discover at call time.
+     */
+    private EasyGuardRoles roleSource;
 
     AgentBuilder() {}
 
@@ -280,6 +290,33 @@ public class AgentBuilder {
     }
 
     /**
+     * Supplies the role source that {@code @EasyGuard} consults, instead of letting it be discovered.
+     *
+     * <p>Most applications never call this — on a Jakarta Security container the caller is found
+     * automatically. Pass one when the application authenticates some other way, or in a test:</p>
+     *
+     * <pre>{@code
+     * EasyAgent agent = EasyAI.agent()
+     *         .withChatModel(mockModel)
+     *         .withServices(orderService)
+     *         .withRoles(role -> role.equals("AGENT"))
+     *         .build();
+     * }</pre>
+     *
+     * <p>An agent is the place this matters most: it picks its own tool calls in a loop, so a tool
+     * left visible is a tool it will eventually try.</p>
+     *
+     * @param roles the role source to use; {@code null} restores automatic discovery
+     * @return this builder
+     * @see dyntabs.ai.annotation.EasyGuard
+     * @since 4.1.0
+     */
+    public AgentBuilder withRoles(EasyGuardRoles roles) {
+        this.roleSource = roles;
+        return this;
+    }
+
+    /**
      * Builds and returns the {@link EasyAgent}.
      *
      * @return a ready-to-use agent
@@ -308,6 +345,11 @@ public class AgentBuilder {
 
         // Tool registration with step listener and structured error feedback.
         // Opt-in services expose only @EasyTool methods; escape-hatch services expose all public.
+        //
+        // Guarded tools take the same route as in AssistantBuilder: out of the static catalog and
+        // into a per-request ToolProvider, so a tool the caller may not use is absent rather than
+        // refused. An agent needs this at least as much as an assistant does — it chooses its own
+        // tool calls in a loop, so a tool left visible is a tool it will eventually try.
         if (!serviceObjects.isEmpty() || !allPublicServiceObjects.isEmpty()) {
             AtomicInteger stepCounter = new AtomicInteger(0);
             List<ToolMethod> toolMethods = new ArrayList<>();
@@ -317,60 +359,103 @@ public class AgentBuilder {
             if (!allPublicServiceObjects.isEmpty()) {
                 toolMethods.addAll(ToolIntrospector.introspectAllPublic(allPublicServiceObjects.toArray()));
             }
-            Map<ToolSpecification, ToolExecutor> toolMap = new HashMap<>();
+
+            Map<ToolSpecification, ToolExecutor> openTools = new HashMap<>();
+            Map<ToolSpecification, ToolExecutor> guardedTools = new HashMap<>();
+            Map<String, Set<String>> rolesByTool = new HashMap<>();
 
             for (ToolMethod tm : toolMethods) {
-                toolMap.put(tm.specification(), (toolExecutionRequest, memoryId) -> {
-                    int step = stepCounter.incrementAndGet();
-
-                    // Enforce max steps limit
-                    if (step > maxSteps) {
-                        return "MAX_STEPS_REACHED: You have reached the maximum of "
-                                + maxSteps + " tool calls allowed for this task. "
-                                + "Please provide a final answer based on the information gathered so far.";
-                    }
-
-                    // Pre-step: announce the tool dispatch before it runs (spinner row in a UI).
-                    emitter.stepStarted(tm.specification().name(), toolExecutionRequest.arguments());
-
-                    String result;
-                    try {
-                        Object[] args = parseArguments(tm, toolExecutionRequest.arguments());
-                        Object rawResult = tm.method().invoke(tm.targetObject(), args);
-                        result = rawResult != null ? rawResult.toString() : "null";
-                    } catch (java.lang.reflect.InvocationTargetException e) {
-                        String toolName = tm.specification().name();
-                        Throwable cause = e.getCause() != null ? e.getCause() : e;
-                        result = "TOOL_ERROR | tool=" + toolName
-                                + " | error=" + cause.getMessage()
-                                + " | suggestion=Try a different approach or use an alternative tool";
-                    } catch (Exception e) {
-                        String toolName = tm.specification().name();
-                        result = "TOOL_ERROR | tool=" + toolName
-                                + " | error=" + e.getMessage()
-                                + " | suggestion=Try a different approach or use an alternative tool";
-                    }
-
-                    if (stepListener != null) {
-                        stepListener.onStep(new AgentStep(
-                                step,
-                                tm.specification().name(),
-                                toolExecutionRequest.arguments(),
-                                result));
-                    }
-
-                    // Post-step: the tool returned — resolve the row to success or error.
-                    emitter.step(tm.specification().name(), result,
-                            result.startsWith("TOOL_ERROR") ? Status.ERROR : Status.SUCCESS);
-
-                    return result;
-                });
+                ToolExecutor executor = toolExecutor(tm, emitter, stepCounter);
+                EasyGuard guard = tm.method().getAnnotation(EasyGuard.class);
+                if (guard == null) {
+                    openTools.put(tm.specification(), executor);
+                } else {
+                    rolesByTool.put(tm.specification().name(), ToolGuards.requiredRoles(guard, tm));
+                    guardedTools.put(tm.specification(), executor);
+                }
             }
 
-            serviceBuilder.tools(toolMap);
+            if (!openTools.isEmpty()) {
+                serviceBuilder.tools(openTools);
+            }
+
+            if (!guardedTools.isEmpty()) {
+                serviceBuilder.toolProvider(
+                        ToolGuards.provider(guardedTools, rolesByTool, this::resolveRoles));
+                serviceBuilder.toolCallPolicy(new RoleGate(rolesByTool, this::resolveRoles));
+            }
         }
 
         return new EasyAgent(serviceBuilder.build(), emitter);
+    }
+
+    /**
+     * Builds the executor that invokes one tool method, counts the step, and narrates it.
+     *
+     * <p>Extracted so guarded and unguarded tools share one body. They differ only in how they reach
+     * the model; the step limit, the error format and the listener callback must not drift between
+     * the two.</p>
+     *
+     * @param tm          the discovered tool method
+     * @param emitter     the event stream to narrate on
+     * @param stepCounter the shared counter enforcing {@code withMaxSteps(...)}
+     * @return an executor LangChain4j can call
+     */
+    private ToolExecutor toolExecutor(ToolMethod tm, EventEmitter emitter, AtomicInteger stepCounter) {
+        return (toolExecutionRequest, memoryId) -> {
+            int step = stepCounter.incrementAndGet();
+
+            // Enforce max steps limit
+            if (step > maxSteps) {
+                return "MAX_STEPS_REACHED: You have reached the maximum of "
+                        + maxSteps + " tool calls allowed for this task. "
+                        + "Please provide a final answer based on the information gathered so far.";
+            }
+
+            // Pre-step: announce the tool dispatch before it runs (spinner row in a UI).
+            emitter.stepStarted(tm.specification().name(), toolExecutionRequest.arguments());
+
+            String result;
+            try {
+                Object[] args = parseArguments(tm, toolExecutionRequest.arguments());
+                Object rawResult = tm.method().invoke(tm.targetObject(), args);
+                result = rawResult != null ? rawResult.toString() : "null";
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                String toolName = tm.specification().name();
+                Throwable cause = e.getCause() != null ? e.getCause() : e;
+                result = "TOOL_ERROR | tool=" + toolName
+                        + " | error=" + cause.getMessage()
+                        + " | suggestion=Try a different approach or use an alternative tool";
+            } catch (Exception e) {
+                String toolName = tm.specification().name();
+                result = "TOOL_ERROR | tool=" + toolName
+                        + " | error=" + e.getMessage()
+                        + " | suggestion=Try a different approach or use an alternative tool";
+            }
+
+            if (stepListener != null) {
+                stepListener.onStep(new AgentStep(
+                        step,
+                        tm.specification().name(),
+                        toolExecutionRequest.arguments(),
+                        result));
+            }
+
+            // Post-step: the tool returned — resolve the row to success or error.
+            emitter.step(tm.specification().name(), result,
+                    result.startsWith("TOOL_ERROR") ? Status.ERROR : Status.SUCCESS);
+
+            return result;
+        };
+    }
+
+    /**
+     * Resolves the role source for {@code @EasyGuard}, per call rather than once at build time.
+     *
+     * @return the configured role source, or a freshly discovered one, never {@code null}
+     */
+    private EasyGuardRoles resolveRoles() {
+        return roleSource != null ? roleSource : EasyGuardRoles.discover();
     }
 
     private String resolveSystemMessage() {
