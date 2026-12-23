@@ -47,22 +47,32 @@
             <dependency>
                 <groupId>dev.langchain4j</groupId>
                 <artifactId>langchain4j-bom</artifactId>
-                <version>1.23.0</version>
+                <version>1.25.0</version>
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
             <!--
                 Pin commons-lang3 ABOVE what Maven would otherwise resolve.
 
-                Why: with both optional modules on the classpath, Maven's "nearest wins" rule
-                picks the WRONG version. The Milvus path is shallower than the Tika path:
+                Why: with both optional modules on the classpath, Maven's "nearest wins" rule picks
+                an older version than the Tika path declares. Re-measured on LangChain4j 1.25.0
+                (dependency:tree -Dverbose, with this pin removed):
 
-                  tabforge-ai -> langchain4j-milvus -> milvus-sdk-java -> commons-text -> commons-lang3:3.12.0   (depth 4, wins)
-                  tabforge-ai -> langchain4j-easy-rag -> ...tika... -> commons-lang3:3.21.0                      (depth 5, loses)
+                  tabforge-ai -> langchain4j-milvus -> milvus-sdk-java:2.6.27 -> commons-lang3:3.18.0   (depth 3, WINS)
+                  tabforge-ai -> langchain4j-milvus -> ... -> commons-text:1.10.0 -> commons-lang3:3.12.0 (depth 4, loses)
+                  tabforge-ai -> langchain4j-easy-rag -> ...tika... -> commons-lang3:3.21.0              (depth 5, loses)
 
-                But Tika 3.3.3 / POI 5.5.1 need org.apache.commons.lang3.SystemProperties, which
-                only exists from 3.13.0 onward — so document parsing dies with
-                NoClassDefFoundError at runtime. Pinning it here makes the newer version win.
+                HISTORY, because the reason for this pin has changed and the old reason is still
+                quoted in the docs: under LangChain4j 1.23 the winner was 3.12.0, which does NOT
+                contain org.apache.commons.lang3.SystemProperties (verified with jar tf), so Tika
+                and POI died with NoClassDefFoundError and this pin was a genuine fix.
+
+                Under 1.25 milvus-sdk-java:2.6.27 declares commons-lang3 directly at 3.18.0, which
+                DOES contain SystemProperties (also verified with jar tf). So that specific crash no
+                longer happens, and this pin is now insurance rather than a fix: it keeps the version
+                the Tika path itself declares (3.21.0) instead of the older one Milvus brings, rather
+                than running Tika 3.3.3 / POI against an API surface three minor versions behind what
+                they were built with.
 
                 NOTE for consumers: this dependencyManagement block governs THIS build only, it is
                 not inherited by applications that depend on tabforge-ai. An app that declares BOTH

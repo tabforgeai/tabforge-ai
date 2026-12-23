@@ -949,27 +949,29 @@
     <dependency>
       <groupId>dev.langchain4j</groupId>
       <artifactId>langchain4j-easy-rag</artifactId>
-      <version>1.23.0-beta33</version>
+      <version>1.25.0-beta35</version>
     </dependency>
     <dependency>
       <groupId>dev.langchain4j</groupId>
       <artifactId>langchain4j-milvus</artifactId>   <!-- only for withMilvus(...) -->
-      <version>1.23.0-beta33</version>
+      <version>1.25.0-beta35</version>
     </dependency>
 
   On the version: easy-rag and milvus are langchain4j "beta" modules with their OWN
-  numbering, so it is 1.23.0-beta33 (NOT 1.23.0) -- the version the langchain4j-bom
-  1.23.0 that this release builds on pins. If you prefer not to hard-code it,
-  import langchain4j-bom:1.23.0 into your <dependencyManagement> and omit <version>.
+  numbering, so it is 1.25.0-beta35 (NOT 1.25.0) -- the version the langchain4j-bom
+  1.25.0 that this release builds on pins. If you prefer not to hard-code it,
+  import langchain4j-bom:1.25.0 into your <dependencyManagement> and omit <version>.
 
-  !! IF YOU DECLARE BOTH easy-rag AND milvus, ADD ONE MORE PIN.
-  Maven picks commons-lang3 by "nearest wins", and the Milvus path is shorter:
+  !! IF YOU DECLARE BOTH easy-rag AND milvus, CONSIDER ONE MORE PIN.
+  Maven picks commons-lang3 by "nearest wins", and the Milvus path is shorter.
+  Measured on 1.25.0-beta35 with dependency:tree -Dverbose, pin removed:
 
-    milvus  -> milvus-sdk-java -> commons-text -> commons-lang3:3.12.0   (depth 4, WINS)
-    easy-rag -> ...tika...                     -> commons-lang3:3.21.0   (depth 5, loses)
+    milvus   -> milvus-sdk-java:2.6.27        -> commons-lang3:3.18.0   (depth 3, WINS)
+    milvus   -> ... -> commons-text:1.10.0    -> commons-lang3:3.12.0   (depth 4, loses)
+    easy-rag -> ...tika...                    -> commons-lang3:3.21.0   (depth 5, loses)
 
-  Tika/POI need org.apache.commons.lang3.SystemProperties, which exists only from
-  3.13.0 -- so document parsing fails at RUNTIME with NoClassDefFoundError. Force it:
+  Tika 3.3.3 and POI are built against the newer one, so this pin keeps them on the
+  version their own path declares:
 
     <dependency>
       <groupId>org.apache.commons</groupId>
@@ -977,8 +979,17 @@
       <version>3.21.0</version>
     </dependency>
 
-  Needed only when BOTH optional modules are present. The tabforge-ai build pins it the
+  Relevant only when BOTH optional modules are present. The tabforge-ai build pins it the
   same way, but <dependencyManagement> is not inherited by your app, so repeat the pin.
+
+  THIS USED TO BE MANDATORY AND IS NOW PRECAUTIONARY. Under langchain4j 1.23 the winner
+  was commons-lang3:3.12.0, which does NOT contain
+  org.apache.commons.lang3.SystemProperties, so document parsing died at runtime with
+  NoClassDefFoundError. From 1.25.0-beta35, milvus-sdk-java:2.6.27 declares commons-lang3
+  directly at 3.18.0, which DOES contain that class -- both checked with jar tf. That
+  specific crash no longer happens. The pin is kept because running Tika and POI three
+  minor versions below what they were built against is an unenumerated risk, not because
+  a known failure is waiting.
 
   (langchain4j and langchain4j-open-ai stay mandatory; only the RAG/Milvus jars moved
   to optional. The demo adds easy-rag for its RAG tabs; the starter doesn't use RAG.)

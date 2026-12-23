@@ -351,7 +351,7 @@ is what has actually been deployed and exercised — not what is expected to wor
 | Java | 21+ | 21 (build and tests run on JDK 21 in CI) |
 | Jakarta EE | 11+ (CDI 4, EJB 4) | 11 |
 | PrimeFaces *(DynTabs only)* | 16+ | 16.0.1 |
-| LangChain4J | 1.23.0 *(transitive)* | 1.23.0 |
+| LangChain4J | 1.25.0 *(transitive)* | 1.25.0 |
 | Application server | any Jakarta EE 11 server | **GlassFish 8 only** |
 
 **On application servers, plainly:** every release so far has been deployed and exercised on
@@ -390,23 +390,23 @@ call the RAG/Milvus features), so a WAR that never uses them never loads them. *
 <dependency>
     <groupId>dev.langchain4j</groupId>
     <artifactId>langchain4j-easy-rag</artifactId>
-    <version>1.23.0-beta33</version>
+    <version>1.25.0-beta35</version>
 </dependency>
 <dependency>
     <groupId>dev.langchain4j</groupId>
     <artifactId>langchain4j-milvus</artifactId>   <!-- only if you use withMilvus(...) -->
-    <version>1.23.0-beta33</version>
+    <version>1.25.0-beta35</version>
 </dependency>
 ```
 
-> **On the version:** `easy-rag` and `milvus` are langchain4j *“beta” modules* with their own numbering, so the version is `1.23.0-beta33` (**not** `1.23.0`) — it's the one the `langchain4j-bom:1.23.0` that this release builds on pins. Prefer no hard-coded version? Import `langchain4j-bom:1.23.0` in your `<dependencyManagement>` and omit the `<version>` on both.
+> **On the version:** `easy-rag` and `milvus` are langchain4j *“beta” modules* with their own numbering, so the version is `1.25.0-beta35` (**not** `1.25.0`) — it's the one the `langchain4j-bom:1.25.0` that this release builds on pins. Prefer no hard-coded version? Import `langchain4j-bom:1.25.0` in your `<dependencyManagement>` and omit the `<version>` on both.
 
-> ⚠️ **If you declare BOTH `easy-rag` and `milvus`, add one more pin.** Maven resolves
-> `commons-lang3` by "nearest wins", and the Milvus path is shorter than the Tika path:
-> `milvus → milvus-sdk-java → commons-text → commons-lang3:3.12.0` beats
-> `easy-rag → …tika… → commons-lang3:3.21.0`. But Tika/POI need
-> `org.apache.commons.lang3.SystemProperties`, which only exists from 3.13.0 — so document
-> parsing fails at **runtime** with `NoClassDefFoundError`. Force the newer one:
+> ⚠️ **If you declare BOTH `easy-rag` and `milvus`, consider one more pin.** Maven resolves
+> `commons-lang3` by "nearest wins", and the Milvus path is shorter than the Tika path. Measured on
+> `1.25.0-beta35` with `dependency:tree -Dverbose`:
+> `milvus → milvus-sdk-java:2.6.27 → commons-lang3:3.18.0` (depth 3, wins) beats
+> `easy-rag → …tika… → commons-lang3:3.21.0` (depth 5, loses). Tika 3.3.3 and POI are built against
+> the newer one, so this pin keeps them on the version their own path declares:
 >
 > ```xml
 > <dependency>
@@ -416,9 +416,18 @@ call the RAG/Milvus features), so a WAR that never uses them never loads them. *
 > </dependency>
 > ```
 >
-> (Only needed when both optional modules are present. TabForge AI's own build pins it the same
+> (Only relevant when both optional modules are present. TabForge AI's own build pins it the same
 > way, but `dependencyManagement` is not inherited by your application, so the pin has to be
 > repeated in your POM.)
+>
+> **This used to be mandatory and is now precautionary — the honest version of the story.** Under
+> langchain4j 1.23 the winner was `commons-lang3:3.12.0`, which does **not** contain
+> `org.apache.commons.lang3.SystemProperties`, so document parsing died at runtime with
+> `NoClassDefFoundError`. From `1.25.0-beta35`, `milvus-sdk-java:2.6.27` declares `commons-lang3`
+> directly at 3.18.0, which **does** contain that class (both checked with `jar tf`). That specific
+> crash no longer happens. The pin is kept because running Tika and POI three minor versions below
+> what they were built against is a risk nobody has enumerated — not because a known failure is
+> waiting.
 
 Then follow the setup guides — DynTabs takes 6 steps (faces-config, template include, beans.xml, etc.), EasyAI takes 2 (dependency + `easyai.properties`). Full instructions with copy-paste examples are in the guides below.
 
