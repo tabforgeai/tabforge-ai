@@ -208,6 +208,7 @@ log.info("Triage: {}", d.summary());   // urgent=0.91, team=technical, severity=
 ### What you get
 
 - **Opt-in tools** — mark methods with `@EasyTool` and pass any POJO or `@Inject`-ed EJB to `.withTools()`. Only annotated methods are callable, so a prompt-injected model can't reach `cancelOrder`/`deleteUser` by accident. No schema, no config. *(Escape hatch `withAllPublicMethodsAsTools()` restores expose-everything for throwaway prototypes.)*
+- **Role-gated tools** — add `@EasyGuard(roles = "FINANCE_MANAGER")` next to `@EasyTool` and a caller without the role is never shown that tool at all. Not refused after the model picks it — *absent*, so the assistant cannot leak that the capability exists. Roles come from the container automatically; `withRoles(...)` covers your own login and unit tests. Fails closed. See below.
 - **EJB proxy support** — `@Stateless`, `@Stateful`, `@Singleton` beans work transparently. Container services (transactions, security, interceptors) are preserved.
 - **RAG from any source** — classpath, file path, or `byte[]` from a DMS, database BLOB, REST API, or user upload
 - **Persistent vector store** — `EasyAI.indexer().toMilvus(...).index(...)` writes embeddings to Milvus once; `.withMilvus(...)` lets any assistant query them. Survives restarts, shared across sessions and server nodes. Local embedding model included (no API key, runs offline)
@@ -244,6 +245,107 @@ agent.execute("Order 2 laptops for U123, charge the card, schedule delivery");
 The key design choice: **`EasyAIEvent` knows nothing about HTTP, SSE, WebSockets, or any UI's JSON schema.** It is a plain immutable value (`source`, `phase`, `status`, `title`, `detail`, `toolName`, `sequence`, `timestamp`). *You* decide what to do with it — so the same event stream can feed a log file, a metrics counter, or a real-time dashboard without EasyAI ever depending on any of them.
 
 For the full **"wow"** — every chat turn and agent tool call rendered live in a browser Activity panel — the [**starter**](https://github.com/tabforgeai/tabforge-ai-starter-) ships the ~150 lines of (entirely app-side) Server-Sent-Events plumbing that maps `EasyAIEvent` → UI. You never write that mapping into your library code; it stays in your app, exactly where transport belongs.
+
+---
+
+## Role-gated tools — `@EasyGuard`
+
+### The problem
+
+Your assistant has three tools on a business bean. The third one moves money:
+
+```java
+@EasyTool("Returns the order with the given id.")
+public DemoOrder getOrder(String orderId) { ... }
+
+@EasyTool("Files a claim against an order.")
+public String fileClaim(String orderId, String reason) { ... }
+
+@EasyTool("Issues a credit note that reverses an invoice.")
+public String issueCreditNote(String orderId, String reason) { ... }
+```
+
+Marko is signed in as a first-line support agent. He types:
+
+> *reverse the invoice for ORD-004*
+
+The assistant **sees** `issueCreditNote`, because every signed-in user's assistant sees every tool.
+It calls it. The EJB refuses. The assistant comes back with something like *"sorry, something went
+wrong"*.
+
+Marko has just learned two things he was not supposed to know: that a tool for reversing invoices
+exists, and what it is called.
+
+**`@RolesAllowed` on the EJB does not fix this.** The container does stop the call — but only
+*after* the model has already chosen it. You get a dead end for the user and a leak of the
+capability, in one go.
+
+**A second assistant for privileged users does not fix it either.** Now "which tools can this role
+reach?" is answered in your wiring code, in parallel with the EJB's own `@RolesAllowed`, and the two
+drift apart.
+
+### The solution
+
+One annotation on the method:
+
+```java
+@EasyTool("Issues a credit note that reverses an invoice.")
+@EasyGuard(roles = "FINANCE_MANAGER")
+public String issueCreditNote(String orderId, String reason) { ... }
+```
+
+That is the whole change. On a Jakarta Security container the caller's roles are found
+automatically — there is nothing to configure and nothing to wire.
+
+Now Marko's assistant is handed `getOrder` and `fileClaim`, and nothing else. `issueCreditNote` is
+not refused to him; for him **it does not exist**. The model cannot choose it, cannot name it, and
+cannot mention it in an apology. A colleague in `FINANCE_MANAGER` gets all three.
+
+Several roles mean *any one of them is enough*:
+
+```java
+@EasyGuard(roles = { "FINANCE_MANAGER", "AUDITOR" })
+```
+
+### What it costs you
+
+Nothing. Guarding a tool does not change your assistant interface, does not impose a conversation
+history, and does not alter what your methods return. Unguarded tools behave exactly as before.
+
+### Testing it
+
+Pass the roles yourself and no container is needed — together with a mock model, a guarded assistant
+is an ordinary unit test:
+
+```java
+Conversation chat = EasyAI.chat()
+        .withChatModel(mockModel)
+        .withTools(orderService)
+        .withRoles(role -> role.equals("AGENT"))   // an agent, and nothing more
+        .build();
+```
+
+`withRoles(...)` is also how an application that authenticates some other way — its own login, a
+session attribute, an external token — plugs in: it is a single method, `boolean
+callerHasRole(String)`.
+
+### Two things worth knowing
+
+**It fails closed.** If no role source can be established at all, every guarded tool is hidden and
+every guarded call denied, and a warning is logged once. A security check that defaults to *allow* is
+worse than no check.
+
+**An empty guard is rejected.** `@EasyGuard(roles = {})` fails the build, naming the method, rather
+than being read as "everyone" — a guard that guards nothing is almost always a placeholder someone
+forgot to fill in.
+
+### What it does not do yet
+
+`@EasyGuard` decides **who may reach a tool**. It does not yet write an audit record of who reached
+what — that is a separate piece of work, deliberately not bundled in. Human-in-the-loop approval
+("ask a manager before this runs") is likewise a separate, opt-in feature, because enabling it
+changes the signatures of your assistant's methods and asking for role gating should not drag that
+in.
 
 ---
 

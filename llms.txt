@@ -1,7 +1,7 @@
 # TabForge AI — LLM Context File
 # Use this file to understand the TabForge AI library API when helping developers write code.
 # GitHub: https://github.com/tabforgeai/tabforge-ai
-# Maven: io.github.tabforgeai:tabforge-ai:4.0.1
+# Maven: io.github.tabforgeai:tabforge-ai:4.1.0
 
 ## What is TabForge AI?
 
@@ -423,6 +423,52 @@ Wiring (demo): template panel -> POST /api/ai/chat -> @SessionScoped bean (Globa
 
 ---
 
+## ROLE-GATED TOOLS (@EasyGuard)
+
+**The problem.** Every signed-in user's assistant sees every `@EasyTool`. A first-line support agent
+can ask it to reverse an invoice, and it will try. The EJB's `@RolesAllowed` stops the call — but
+only after the model has already chosen the tool, so the user gets a dead end *and* learns that the
+capability exists and what it is called.
+
+**The fix.** One annotation:
+
+```java
+@EasyTool("Issues a credit note that reverses an invoice.")
+@EasyGuard(roles = "FINANCE_MANAGER")
+public String issueCreditNote(String orderId, String reason) { ... }
+```
+
+A caller without the role is not offered that tool at all — for them it does not exist, so the model
+cannot pick it, name it, or mention it. A caller with the role sees it normally. Unguarded tools are
+unaffected.
+
+Works on both `EasyAI.assistant(...)` and `EasyAI.agent()`. On an agent it matters more: an agent
+picks its own tool calls in a loop, so a tool left visible is a tool it will eventually try.
+
+**Where roles come from.** `jakarta.security.enterprise.SecurityContext`, found automatically — no
+configuration. Supply your own with `withRoles(...)`, which is a single method:
+
+```java
+// own login, session attribute, external token — anything
+.withRoles(role -> currentUser.getRoles().contains(role))
+
+// in a unit test, no container needed
+.withRoles(role -> role.equals("AGENT"))
+```
+
+**Costs nothing.** Guarding a tool does not change the assistant interface, does not impose a chat
+memory, and does not change what methods return.
+
+**Fails closed.** With no role source at all, guarded tools are hidden and guarded calls denied, with
+one warning logged. `@EasyGuard(roles = {})` fails the build naming the method rather than being read
+as "everyone".
+
+**Not included yet:** an audit trail of who reached what, and human-in-the-loop approval. Both are
+separate pieces of work; approval in particular would change your assistant's method signatures, so
+it is never switched on as a side effect of role gating.
+
+---
+
 ## JAKARTA EE / CDI INTEGRATION
 
 ### @Inject assistant (no tools)
@@ -492,6 +538,7 @@ public class AgentBean {
 |---|---|---|
 | `@EasyAIAssistant` | interface | Marks as AI assistant; `systemMessage` sets personality |
 | `@EasyTool` | method | **Opt-in gate (required to expose a method as a tool).** `value` (optional) describes it to help the AI pick the right method. Escape hatch: `withAllPublicMethodsAsTools()`/`withAllPublicMethodsAsServices()` |
+| `@EasyGuard` | method | **Role gate on a tool.** `roles` = one or more role names, any one is enough. A caller without the role is never shown the tool, not merely refused. Roles come from Jakarta Security automatically; override with `withRoles(role -> ...)`. Fails closed; empty `roles = {}` fails the build |
 | `@EasyRAG` | interface | Loads documents for RAG; `source`, `maxResults`, `minScore` |
 | `@ActivityTracked` | method | Records a user-activity event when called; `type`, `verb`, `entityType`, `entityIdParams`, `includeText`. Read back via `.withActivityContext(...)` |
 

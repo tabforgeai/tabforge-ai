@@ -1712,6 +1712,115 @@
 
 
 ================================================================================
+  USE CASE 15: Role-Gated Tools (@EasyGuard) — Not Every User May Use Every Tool
+================================================================================
+
+  --- The problem ---
+
+  Your assistant has three tools on a business bean. The third one moves money:
+
+    @EasyTool("Returns the order with the given id.")
+    public DemoOrder getOrder(String orderId) { ... }
+
+    @EasyTool("Files a claim against an order.")
+    public String fileClaim(String orderId, String reason) { ... }
+
+    @EasyTool("Issues a credit note that reverses an invoice.")
+    public String issueCreditNote(String orderId, String reason) { ... }
+
+  Marko is signed in as a first-line support agent. He types:
+
+    "reverse the invoice for ORD-004"
+
+  The assistant SEES issueCreditNote, because since 3.0.0 exposure is opt-in per
+  METHOD, not per USER -- every signed-in user's assistant sees every @EasyTool.
+  So it calls it. The EJB refuses. The assistant answers with something like
+  "sorry, something went wrong".
+
+  Marko has just learned two things he was not supposed to know: that a tool for
+  reversing invoices exists, and what it is called.
+
+  Why the obvious workarounds do not work:
+
+    "Rely on @RolesAllowed on the EJB."
+      The container does stop the call -- but AFTER the model has already chosen
+      it. Two failures in one: a dead end for the user, and a leak of the
+      capability's existence and name.
+
+    "Build two assistants and pick one in the app."
+      Now authorization lives in your wiring code, in parallel with the EJB's own
+      @RolesAllowed, and the two drift apart. "Which tools can this role reach?"
+      no longer has one answer you can read.
+
+  --- The solution ---
+
+  One annotation on the method:
+
+    @EasyTool("Issues a credit note that reverses an invoice.")
+    @EasyGuard(roles = "FINANCE_MANAGER")
+    public String issueCreditNote(String orderId, String reason) { ... }
+
+  That is the whole change. On a Jakarta Security container the caller's roles are
+  found automatically -- nothing to configure, nothing to wire.
+
+  Marko's assistant is now handed getOrder and fileClaim, and nothing else.
+  issueCreditNote is not refused to him; for him IT DOES NOT EXIST. The model
+  cannot choose it, cannot name it, and cannot mention it in an apology. A
+  colleague in FINANCE_MANAGER gets all three.
+
+  Several roles mean ANY ONE of them is enough:
+
+    @EasyGuard(roles = { "FINANCE_MANAGER", "AUDITOR" })
+
+  --- Works on assistants and on agents ---
+
+  Both EasyAI.assistant(...) and EasyAI.agent() honour it. On an agent it matters
+  more, not less: an agent picks its own tool calls in a loop, so a tool left
+  visible is not a tool that MIGHT be called -- it is one that will be.
+
+  --- What it costs you ---
+
+  Nothing. Guarding a tool does not change your assistant interface, does not
+  impose a conversation history, and does not change what your methods return.
+  Unguarded tools behave exactly as before.
+
+  --- Your own login, and your tests ---
+
+  withRoles(...) takes a single method -- boolean callerHasRole(String) -- so an
+  application that authenticates some other way plugs straight in:
+
+    // own login, session attribute, external token - anything
+    .withRoles(role -> currentUser.getRoles().contains(role))
+
+  And a guarded assistant is an ordinary unit test, with no container and no live
+  model:
+
+    Conversation chat = EasyAI.chat()
+            .withChatModel(mockModel)
+            .withTools(orderService)
+            .withRoles(role -> role.equals("AGENT"))   // an agent, and no more
+            .build();
+
+  --- Two things worth knowing ---
+
+  1. It FAILS CLOSED. If no role source can be established at all, every guarded
+     tool is hidden and every guarded call denied, and a warning is logged once.
+     A security check that defaults to "allow" is worse than no check.
+
+  2. An EMPTY guard is rejected. @EasyGuard(roles = {}) fails the build, naming
+     the method, rather than being read as "everyone" -- a guard that guards
+     nothing is almost always a placeholder someone forgot to fill in.
+
+  --- What it does not do yet ---
+
+  @EasyGuard decides WHO MAY REACH A TOOL. It does not yet write an audit record
+  of who reached what; that is separate work, deliberately not bundled in.
+  Human-in-the-loop approval ("ask a manager before this runs") is likewise a
+  separate, opt-in feature -- enabling it changes the signatures of your
+  assistant's methods, and asking for role gating must not drag that in.
+
+
+================================================================================
   PUTTING IT TOGETHER: ONE CHAT WINDOW FOR YOUR WHOLE APP
 ================================================================================
 
@@ -1968,6 +2077,18 @@
               call it. A bare @EasyTool uses the method name as the description.
     Escape hatch: withAllPublicMethodsAsTools()/withAllPublicMethodsAsServices()
               expose every public method (prototypes only).
+
+  @EasyGuard
+    Where:    on a public method that already carries @EasyTool
+    Purpose:  restricts the tool to callers holding at least one of the named
+              roles. A caller without the role is never SHOWN the tool, so the
+              model cannot choose it, name it, or leak that it exists.
+    Attribute: roles (required) - one or more role names; any one is enough.
+              An empty roles = {} fails the build rather than meaning "everyone".
+    Roles from: jakarta.security.enterprise.SecurityContext, automatically;
+              override with withRoles(role -> ...) for your own login or a test.
+    Fails closed: with no role source, guarded tools are hidden and denied.
+    See:      USE CASE 15.
 
   @EasyRAG
     Where:    on an interface (alongside @EasyAIAssistant)
