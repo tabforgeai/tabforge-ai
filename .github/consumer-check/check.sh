@@ -50,7 +50,12 @@ ALLOWED=(
 
 # Every Maven step logs to a file and prints the tail of it when it fails. A gate that goes red
 # without saying why is the first thing a team switches off.
-rm -rf "$WORK"
+#
+# Only the resolved classpath is wiped between runs, never the logs. Wiping everything is what it
+# used to do, and it destroyed the evidence of an intermittent failure three times: the run that
+# failed wrote its log, and the next run — the one investigating it — deleted that log before anyone
+# read it.
+rm -rf "$WORK/cp"
 mkdir -p "$WORK"
 
 run_mvn() {
