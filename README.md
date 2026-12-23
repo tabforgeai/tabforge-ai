@@ -339,6 +339,33 @@ worse than no check.
 than being read as "everyone" — a guard that guards nothing is almost always a placeholder someone
 forgot to fill in.
 
+### One trap worth naming
+
+`@EasyGuard` guards a **tool**. It does not guard an **outcome**.
+
+Here is the trap, exactly as it happened the first time we ran the demo. Marko, still a first-line
+support agent, cannot reach `issueCreditNote`. He asks anyway:
+
+> *reverse the invoice for ORD-002*
+
+The assistant does not have a credit-note tool. But it does have `cancelOrder`, which nobody
+guarded — first-line support is supposed to cancel orders. So it reads the request, picks the
+closest thing it can reach, and **cancels ORD-002**.
+
+Nothing failed. The guard did its job: no credit note was issued, and Marko never learned that such
+a tool exists. But he got something close to what he asked for, through a door that was left open on
+purpose.
+
+The lesson is not about the annotation, it is about the model. It does not know your intent — it has
+a list, and it looks for the shortest path from the sentence to something on that list. So:
+
+> If the rule is *"first-line support may not reverse money"*, then guard **every tool that can reach
+> that outcome**, not only the one whose name says so.
+
+Write the rule down as an outcome, then go through your `@EasyTool` methods and ask of each one:
+*can this, alone or combined with another, produce that outcome?* `cancelOrder` could. That is the
+review that catches this, and no amount of annotating catches it for you.
+
 ### What it does not do yet
 
 `@EasyGuard` decides **who may reach a tool**. It does not yet write an audit record of who reached

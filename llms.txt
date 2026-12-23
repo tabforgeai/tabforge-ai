@@ -463,6 +463,14 @@ memory, and does not change what methods return.
 one warning logged. `@EasyGuard(roles = {})` fails the build naming the method rather than being read
 as "everyone".
 
+**It guards a TOOL, not an OUTCOME.** Observed on the first real demo run: a caller who could not
+reach `issueCreditNote` asked to "reverse the invoice for ORD-002"; the assistant used `cancelOrder`
+instead -- unguarded, because first-line support is supposed to cancel orders -- and cancelled the
+order. The guard worked (no credit note, no leak), but the model had found a neighbouring tool. The
+model does not know intent; it looks for the shortest path from the sentence to something on its
+list. So state the rule as an outcome ("may not reverse money") and guard every `@EasyTool` that can
+reach it, not only the one named after it.
+
 **Not included yet:** an audit trail of who reached what, and human-in-the-loop approval. Both are
 separate pieces of work; approval in particular would change your assistant's method signatures, so
 it is never switched on as a side effect of role gating.
