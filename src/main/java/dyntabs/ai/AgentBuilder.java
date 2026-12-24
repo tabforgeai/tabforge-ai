@@ -382,7 +382,7 @@ public class AgentBuilder {
             if (!guardedTools.isEmpty()) {
                 serviceBuilder.toolProvider(
                         ToolGuards.provider(guardedTools, rolesByTool, this::resolveRoles));
-                serviceBuilder.toolCallPolicy(new RoleGate(rolesByTool, this::resolveRoles));
+                serviceBuilder.toolCallPolicy(new RoleGate(rolesByTool, this::resolveRoles, emitter));
             }
         }
 

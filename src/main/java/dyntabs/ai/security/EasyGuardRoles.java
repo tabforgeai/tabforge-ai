@@ -1,5 +1,7 @@
 package dyntabs.ai.security;
 
+import java.security.Principal;
+
 import jakarta.security.enterprise.SecurityContext;
 
 /**
@@ -57,6 +59,25 @@ public interface EasyGuardRoles {
     boolean callerHasRole(String role);
 
     /**
+     * Returns the caller's name, for the record of what a guarded tool was used for.
+     *
+     * <p>Deliberately a <b>default</b> method returning {@code null}, so that every existing lambda
+     * stays a valid {@code EasyGuardRoles} and this interface stays functional. A role source that
+     * knows the identity — {@link #fromSecurityContext(SecurityContext)} does — overrides it, and the
+     * name then rides on {@code Phase.GUARD} events.</p>
+     *
+     * <p>The gate never needs this to decide anything. Authorization asks <em>which roles</em>;
+     * only the record asks <em>who</em>. Keeping them separate means a role source that cannot or
+     * will not reveal an identity still gates perfectly well.</p>
+     *
+     * @return the caller's name, or {@code null} when this source does not know it
+     * @since 4.1.0
+     */
+    default String callerName() {
+        return null;
+    }
+
+    /**
      * A role source that holds nothing — every guarded tool is hidden and every guarded call denied.
      *
      * <p>This is the fallback, not a placeholder. It is what "we could not establish who is calling"
@@ -75,7 +96,19 @@ public interface EasyGuardRoles {
      * @return a role source delegating to {@code securityContext.isCallerInRole(role)}
      */
     static EasyGuardRoles fromSecurityContext(SecurityContext securityContext) {
-        return securityContext::isCallerInRole;
+        return new EasyGuardRoles() {
+
+            @Override
+            public boolean callerHasRole(String role) {
+                return securityContext.isCallerInRole(role);
+            }
+
+            @Override
+            public String callerName() {
+                Principal principal = securityContext.getCallerPrincipal();
+                return principal != null ? principal.getName() : null;
+            }
+        };
     }
 
     /**

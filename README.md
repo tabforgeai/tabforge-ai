@@ -318,7 +318,7 @@ Pass the roles yourself and no container is needed — together with a mock mode
 is an ordinary unit test:
 
 ```java
-Conversation chat = EasyAI.chat()
+SupportAssistant support = EasyAI.assistant(SupportAssistant.class)
         .withChatModel(mockModel)
         .withTools(orderService)
         .withRoles(role -> role.equals("AGENT"))   // an agent, and nothing more
@@ -338,6 +338,47 @@ worse than no check.
 **An empty guard is rejected.** `@EasyGuard(roles = {})` fails the build, naming the method, rather
 than being read as "everyone" — a guard that guards nothing is almost always a placeholder someone
 forgot to fill in.
+
+### Who may, and who did
+
+`@EasyGuard` answers *who may use a tool*. An auditor asks the next question: *who did*.
+
+Every time a guarded tool is allowed or refused, EasyAI puts one event on the stream it already
+narrates with — so an application that listens gets the record with no new concept to learn:
+
+```java
+SupportAssistant support = EasyAI.assistant(SupportAssistant.class)
+        .withTools(orderService)
+        .withEventListener(e -> {
+            if (e.phase() == Phase.GUARD) {
+                auditLog.record(e.caller(), e.toolName(), e.status(), e.timestamp());
+            }
+        })
+        .build();
+```
+
+Ana, a finance manager, reverses an invoice. Marko, first-line support, is refused one. The two
+events read:
+
+```
+EasyAIEvent[ASSISTANT/GUARD/SUCCESS #4 'Guarded tool allowed' tool=issueCreditNote caller=ana.k]
+EasyAIEvent[ASSISTANT/GUARD/ERROR   #4 'Guarded tool refused' tool=issueCreditNote caller=marko.p]
+```
+
+`caller()` comes from the container automatically. A plain `withRoles(role -> ...)` lambda does not
+reveal an identity, so it records `null` — and still gates perfectly, because authorization asks
+*which roles*, never *who*.
+
+**No event is emitted for a tool that was merely hidden.** Hiding is not a decision about an action:
+nothing was attempted, so nothing is recorded. The records you get are the ones that mean something —
+a guarded tool actually used, or actually refused.
+
+**Call it what it is.** This is *guard decisions on the event stream*, not a regulatory audit trail.
+An event stream is lossy by design: a listener that throws is swallowed so it cannot break the
+operation it observes, and an application with no listener records nothing. If you need a guaranteed
+record, put a durable sink behind your own listener. EasyAI deliberately does not choose where your
+audit records live — that decision belongs to the application, and every framework that made it for
+the user got it wrong.
 
 ### One trap worth naming
 
@@ -368,11 +409,15 @@ review that catches this, and no amount of annotating catches it for you.
 
 ### What it does not do yet
 
-`@EasyGuard` decides **who may reach a tool**. It does not yet write an audit record of who reached
-what — that is a separate piece of work, deliberately not bundled in. Human-in-the-loop approval
-("ask a manager before this runs") is likewise a separate, opt-in feature, because enabling it
-changes the signatures of your assistant's methods and asking for role gating should not drag that
-in.
+**Human-in-the-loop approval** — "ask a manager before this runs" — is a separate, opt-in feature,
+not part of `@EasyGuard`. The reason is a price, not an oversight: switching it on requires a
+conversation memory and changes **every** method of your assistant to return `Result<T>`. Asking for
+role gating must not drag that in behind your back.
+
+**A guaranteed audit trail** is also not here. Guard decisions are recorded on the event stream (see
+above), which is honest for observability and insufficient for compliance. The durable part — where
+records live, how long they are kept, what happens when the sink is down — is the application's
+decision, and that is where it stays.
 
 ---
 

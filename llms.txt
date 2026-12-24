@@ -463,6 +463,24 @@ memory, and does not change what methods return.
 one warning logged. `@EasyGuard(roles = {})` fails the build naming the method rather than being read
 as "everyone".
 
+**Who may vs who did.** Every allow/refuse of a guarded tool emits one `Phase.GUARD` event on the
+normal event stream, carrying `caller()`, `toolName()`, `status()` and `timestamp()`:
+
+```java
+.withEventListener(e -> {
+    if (e.phase() == Phase.GUARD) {
+        auditLog.record(e.caller(), e.toolName(), e.status(), e.timestamp());
+    }
+})
+```
+
+`caller()` is filled from Jakarta Security automatically; a plain `withRoles(role -> ...)` lambda
+records `null` and still gates. A tool that was only **hidden** emits nothing - nothing was
+attempted. This is "guard decisions on the event stream", **not** a regulatory audit trail: the
+stream is lossy (a throwing listener is swallowed, no listener means no record). For a guaranteed
+record, put a durable sink behind your own listener. The library never chooses where audit records
+are stored.
+
 **It guards a TOOL, not an OUTCOME.** Observed on the first real demo run: a caller who could not
 reach `issueCreditNote` asked to "reverse the invoice for ORD-002"; the assistant used `cancelOrder`
 instead -- unguarded, because first-line support is supposed to cancel orders -- and cancelled the
@@ -471,9 +489,10 @@ model does not know intent; it looks for the shortest path from the sentence to 
 list. So state the rule as an outcome ("may not reverse money") and guard every `@EasyTool` that can
 reach it, not only the one named after it.
 
-**Not included yet:** an audit trail of who reached what, and human-in-the-loop approval. Both are
-separate pieces of work; approval in particular would change your assistant's method signatures, so
-it is never switched on as a side effect of role gating.
+**Not included yet:** human-in-the-loop approval (a separate opt-in feature: it needs a chat memory
+AND changes every assistant method to return `Result<T>`, so role gating must never drag it in), and
+a GUARANTEED audit trail (guard decisions ride the lossy event stream; the durable sink is the
+application's decision).
 
 ---
 

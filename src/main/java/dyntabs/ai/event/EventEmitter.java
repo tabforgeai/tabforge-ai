@@ -1,5 +1,6 @@
 package dyntabs.ai.event;
 
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 import dyntabs.ai.event.EasyAIEvent.Phase;
@@ -104,6 +105,29 @@ public final class EventEmitter {
     public void step(String toolName, String detail, Status status) {
         emit(EasyAIEvent.builder(source, Phase.STEP)
                 .status(status).toolName(toolName).title(toolName).detail(detail));
+    }
+
+    /**
+     * Emit the record of a guarded tool being allowed or refused ({@link Phase#GUARD}).
+     *
+     * <p>This is the one event that answers <em>who</em>. It fires only for tools carrying
+     * {@code @EasyGuard}, and only when a call actually reaches the gate — a tool hidden from the
+     * catalog produces no event, because nothing was decided about an action that was never
+     * attempted.</p>
+     *
+     * @param toolName      the guarded tool
+     * @param caller        the authenticated caller, or {@code null} if the role source does not know
+     * @param requiredRoles the roles the tool demands, any one of which suffices
+     * @param allowed       {@code true} if the call went through, {@code false} if it was refused
+     * @since 4.1.0
+     */
+    public void guard(String toolName, String caller, Set<String> requiredRoles, boolean allowed) {
+        emit(EasyAIEvent.builder(source, Phase.GUARD)
+                .status(allowed ? Status.SUCCESS : Status.ERROR)
+                .toolName(toolName)
+                .caller(caller)
+                .title(allowed ? "Guarded tool allowed" : "Guarded tool refused")
+                .detail("requires one of " + requiredRoles));
     }
 
     /**

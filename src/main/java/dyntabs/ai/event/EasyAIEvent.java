@@ -91,6 +91,16 @@ public final class EasyAIEvent {
         RETRY,
         /** The operation finished successfully. */
         FINISHED,
+        /**
+         * A guarded tool was allowed or refused for the current caller.
+         *
+         * <p>Paired with {@link Status#SUCCESS} when the call went through and
+         * {@link Status#ERROR} when it was refused, and it is the one phase that always carries
+         * {@link EasyAIEvent#caller()}.</p>
+         *
+         * @since 4.1.0
+         */
+        GUARD,
         /** The operation failed. Usually paired with {@link Status#ERROR}. */
         ERROR
     }
@@ -118,6 +128,7 @@ public final class EasyAIEvent {
     private final String title;
     private final String detail;
     private final String toolName;
+    private final String caller;
     private final long sequence;
     private final Instant timestamp;
 
@@ -128,6 +139,7 @@ public final class EasyAIEvent {
         this.title = b.title;
         this.detail = b.detail;
         this.toolName = b.toolName;
+        this.caller = b.caller;
         this.sequence = b.sequence;
         this.timestamp = b.timestamp != null ? b.timestamp : Instant.now();
     }
@@ -160,6 +172,20 @@ public final class EasyAIEvent {
     /** @return the tool/method name when this event concerns a tool call, else {@code null}. */
     public String toolName() {
         return toolName;
+    }
+
+    /**
+     * Returns the authenticated caller this event concerns.
+     *
+     * <p>Set on {@link Phase#GUARD} events, where it is the whole point: the record of a guarded
+     * tool being used answers <em>who</em>, not only <em>what</em>. Other phases leave it
+     * {@code null}, and so does a guard decision taken with no container identity available.</p>
+     *
+     * @return the caller name, or {@code null} when unknown or not applicable
+     * @since 4.1.0
+     */
+    public String caller() {
+        return caller;
     }
 
     /** @return the 1-based ordinal of this event within its operation (0 if unset). */
@@ -199,6 +225,7 @@ public final class EasyAIEvent {
         private String title;
         private String detail;
         private String toolName;
+        private String caller;
         private long sequence;
         private Instant timestamp;
 
@@ -231,6 +258,12 @@ public final class EasyAIEvent {
             return this;
         }
 
+        /** @param caller the authenticated caller this event concerns; @return this builder. */
+        public Builder caller(String caller) {
+            this.caller = caller;
+            return this;
+        }
+
         /** @param sequence 1-based ordinal within the operation; @return this builder. */
         public Builder sequence(long sequence) {
             this.sequence = sequence;
@@ -256,6 +289,7 @@ public final class EasyAIEvent {
                 + " #" + sequence
                 + (title != null ? " '" + title + '\'' : "")
                 + (toolName != null ? " tool=" + toolName : "")
+                + (caller != null ? " caller=" + caller : "")
                 + ']';
     }
 }

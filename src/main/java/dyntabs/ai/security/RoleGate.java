@@ -9,6 +9,8 @@ import dev.langchain4j.service.tool.policy.ToolCallPolicyDecision;
 import dev.langchain4j.service.tool.policy.ToolCallPolicyRequest;
 import dev.langchain4j.service.tool.policy.ToolCallPolicyResult;
 
+import dyntabs.ai.event.EventEmitter;
+
 /**
  * The second half of {@code @EasyGuard}: a last check, after the model has chosen a tool and before
  * the method runs.
@@ -62,8 +64,11 @@ public final class RoleGate implements ToolCallPolicy {
      *                    once — a reference resolved at build time could belong to whichever request
      *                    happened to be building the assistant, which for an application-scoped
      *                    assistant is no request at all
+     * @param emitter    the event stream the guard decision is recorded on; emitting is a no-op when
+     *                    the application registered no listener
      */
-    public RoleGate(Map<String, Set<String>> rolesByTool, Supplier<EasyGuardRoles> roleSource) {
+    public RoleGate(Map<String, Set<String>> rolesByTool, Supplier<EasyGuardRoles> roleSource,
+            EventEmitter emitter) {
         this.delegate = ToolCallPolicy.forEachToolCall((call, request) -> {
             Set<String> required = rolesByTool.get(call.toolName());
 
@@ -76,10 +81,12 @@ public final class RoleGate implements ToolCallPolicy {
             EasyGuardRoles caller = roleSource.get();
             for (String role : required) {
                 if (caller.callerHasRole(role)) {
+                    emitter.guard(call.toolName(), caller.callerName(), required, true);
                     return ToolCallPolicyDecision.allow();
                 }
             }
 
+            emitter.guard(call.toolName(), caller.callerName(), required, false);
             return ToolCallPolicyDecision.deny("Not permitted: '" + call.toolName()
                     + "' requires one of these roles: " + required + ".");
         });

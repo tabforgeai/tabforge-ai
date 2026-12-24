@@ -1795,7 +1795,7 @@
   And a guarded assistant is an ordinary unit test, with no container and no live
   model:
 
-    Conversation chat = EasyAI.chat()
+    SupportAssistant support = EasyAI.assistant(SupportAssistant.class)
             .withChatModel(mockModel)
             .withTools(orderService)
             .withRoles(role -> role.equals("AGENT"))   // an agent, and no more
@@ -1810,6 +1810,43 @@
   2. An EMPTY guard is rejected. @EasyGuard(roles = {}) fails the build, naming
      the method, rather than being read as "everyone" -- a guard that guards
      nothing is almost always a placeholder someone forgot to fill in.
+
+  --- Who may, and who did ---
+
+  @EasyGuard answers WHO MAY use a tool. An auditor asks the next question: WHO DID.
+
+  Every time a guarded tool is allowed or refused, EasyAI puts one event on the stream it already
+  narrates with (USE CASE in "Live observability"), so there is no second mechanism to learn:
+
+    SupportAssistant support = EasyAI.assistant(SupportAssistant.class)
+            .withTools(orderService)
+            .withEventListener(e -> {
+                if (e.phase() == Phase.GUARD) {
+                    auditLog.record(e.caller(), e.toolName(), e.status(), e.timestamp());
+                }
+            })
+            .build();
+
+  Ana, a finance manager, reverses an invoice. Marko, first-line support, is refused one:
+
+    EasyAIEvent[ASSISTANT/GUARD/SUCCESS #4 'Guarded tool allowed' tool=issueCreditNote caller=ana.k]
+    EasyAIEvent[ASSISTANT/GUARD/ERROR   #4 'Guarded tool refused' tool=issueCreditNote caller=marko.p]
+
+  caller() comes from the container automatically. A plain withRoles(role -> ...) lambda does not
+  reveal an identity, so it records null -- and still gates perfectly well, because authorization
+  asks WHICH ROLES, never WHO. The two concerns are kept apart on purpose.
+
+  NO EVENT is emitted for a tool that was merely hidden from the catalog. Hiding is not a decision
+  about an action: nothing was attempted, so nothing is recorded. Otherwise every request would log
+  one line per guarded tool and the real records would drown.
+
+  CALL IT WHAT IT IS. This is "guard decisions on the event stream", NOT a regulatory audit trail.
+  An event stream is lossy by design: a listener that throws is swallowed so that an observer can
+  never break the operation it observes, and an application with no listener records nothing. If you
+  need a guaranteed record, put a durable sink behind your own listener.
+
+  What EasyAI deliberately does NOT do: write the record itself, to a file, a table or a logger of
+  its choosing. Where an audit record lives is the application's decision.
 
   --- One trap worth naming: it guards a TOOL, not an OUTCOME ---
 
@@ -1852,11 +1889,16 @@
 
   --- What it does not do yet ---
 
-  @EasyGuard decides WHO MAY REACH A TOOL. It does not yet write an audit record
-  of who reached what; that is separate work, deliberately not bundled in.
-  Human-in-the-loop approval ("ask a manager before this runs") is likewise a
-  separate, opt-in feature -- enabling it changes the signatures of your
-  assistant's methods, and asking for role gating must not drag that in.
+  HUMAN-IN-THE-LOOP APPROVAL -- "ask a manager before this runs" -- is a separate,
+  opt-in feature, not part of @EasyGuard. The reason is a price, not an oversight:
+  switching it on requires a conversation memory AND changes EVERY method of your
+  assistant to return Result<T>. Asking for role gating must not drag that in.
+
+  A GUARANTEED AUDIT TRAIL is also not here. Guard decisions are recorded on the
+  event stream (see "Who may, and who did" above), which is honest for
+  observability and insufficient for compliance. The durable part -- where records
+  live, how long they are kept, what happens when the sink is down -- is the
+  application's decision, and that is where it stays.
 
 
 ================================================================================

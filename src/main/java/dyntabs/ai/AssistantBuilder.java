@@ -649,7 +649,7 @@ public class AssistantBuilder<T> {
                         ToolGuards.provider(guardedTools, rolesByTool, this::resolveRoles));
 
                 // After the model, before the method: the same answer, enforced again.
-                serviceBuilder.toolCallPolicy(new RoleGate(rolesByTool, this::resolveRoles));
+                serviceBuilder.toolCallPolicy(new RoleGate(rolesByTool, this::resolveRoles, emitter));
             }
         }
 
