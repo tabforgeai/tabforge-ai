@@ -564,10 +564,28 @@ public class AgentBean {
 | Annotation | Where | Purpose |
 |---|---|---|
 | `@EasyAIAssistant` | interface | Marks as AI assistant; `systemMessage` sets personality |
-| `@EasyTool` | method | **Opt-in gate (required to expose a method as a tool).** `value` (optional) describes it to help the AI pick the right method. Escape hatch: `withAllPublicMethodsAsTools()`/`withAllPublicMethodsAsServices()` |
+| `@EasyTool` | method | **Opt-in gate (required to expose a method as a tool).** `value` (optional) describes it to help the AI pick the right method. Escape hatch: `withAllPublicMethodsAsTools()`/`withAllPublicMethodsAsServices()`. A source yielding **no** tools logs a WARN naming the class |
 | `@EasyGuard` | method | **Role gate on a tool.** `roles` = one or more role names, any one is enough. A caller without the role is never shown the tool, not merely refused. Roles come from Jakarta Security automatically; override with `withRoles(role -> ...)`. Fails closed; empty `roles = {}` fails the build |
 | `@EasyRAG` | interface | Loads documents for RAG; `source`, `maxResults`, `minScore` |
 | `@ActivityTracked` | method | Records a user-activity event when called; `type`, `verb`, `entityType`, `entityIdParams`, `includeText`. Read back via `.withActivityContext(...)` |
+
+---
+
+### Where a setting comes from (4.1.0+)
+
+Most specific first: `.withApiKey(...)` on a builder → `EasyAI.configure(...)` → **environment
+variable** → `easyai.properties`. Key-to-variable is mechanical (uppercase, `.` and `-` → `_`), so no
+registration anywhere:
+
+```
+easyai.api-key -> EASYAI_API_KEY        easyai.stt.api-key      -> EASYAI_STT_API_KEY
+easyai.base-url -> EASYAI_BASE_URL      easyai.decision.api-key -> EASYAI_DECISION_API_KEY
+```
+
+The environment beats the file (the file ships inside the WAR; the variable is what distinguishes
+deployments) but loses to Java code (an explicit key is an instruction). A **blank** value in the
+file counts as absent, so `easyai.api-key=` — what a repository-safe file looks like — lets the
+variable through. With no properties file at all, the environment alone is enough.
 
 ---
 

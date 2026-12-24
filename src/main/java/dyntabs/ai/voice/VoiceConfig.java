@@ -1,8 +1,8 @@
 package dyntabs.ai.voice;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.Properties;
+
+import dyntabs.ai.EasyAIProperties;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,8 +51,6 @@ import org.slf4j.LoggerFactory;
 public final class VoiceConfig {
 
     private static final Logger log = LoggerFactory.getLogger(VoiceConfig.class);
-
-    private static final String PROPERTIES_FILE = "easyai.properties";
 
     /** Default transcription model ({@code whisper-1} — OpenAI's own). */
     public static final String DEFAULT_TRANSCRIPTION_MODEL = "whisper-1";
@@ -198,19 +196,14 @@ public final class VoiceConfig {
     }
 
     /** Load {@code easyai.properties} from the classpath; empty (not fatal) when absent. */
+    /**
+     * Reads the shared settings, with environment variables filling whatever the file leaves blank.
+     *
+     * @return the effective settings
+     * @see EasyAIProperties
+     */
     private static Properties loadProperties() {
-        Properties props = new Properties();
-        try (InputStream is = Thread.currentThread().getContextClassLoader()
-                .getResourceAsStream(PROPERTIES_FILE)) {
-            if (is != null) {
-                props.load(is);
-            } else {
-                log.debug("{} not found on classpath; voice config relies on defaults", PROPERTIES_FILE);
-            }
-        } catch (IOException e) {
-            log.warn("Failed to load {} for voice config: {}", PROPERTIES_FILE, e.getMessage());
-        }
-        return props;
+        return EasyAIProperties.load();
     }
 
     @Override

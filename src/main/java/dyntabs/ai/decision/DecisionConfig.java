@@ -1,8 +1,8 @@
 package dyntabs.ai.decision;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.Properties;
+
+import dyntabs.ai.EasyAIProperties;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,8 +42,6 @@ import org.slf4j.LoggerFactory;
 public final class DecisionConfig {
 
     private static final Logger log = LoggerFactory.getLogger(DecisionConfig.class);
-
-    private static final String PROPERTIES_FILE = "easyai.properties";
 
     /**
      * Default decision model. OpenAI exposes a dedicated, small model for this call — it is not a
@@ -141,19 +139,14 @@ public final class DecisionConfig {
     }
 
     /** Load {@code easyai.properties} from the classpath; empty (not fatal) when absent. */
+    /**
+     * Reads the shared settings, with environment variables filling whatever the file leaves blank.
+     *
+     * @return the effective settings
+     * @see EasyAIProperties
+     */
     private static Properties loadProperties() {
-        Properties props = new Properties();
-        try (InputStream is = Thread.currentThread().getContextClassLoader()
-                .getResourceAsStream(PROPERTIES_FILE)) {
-            if (is != null) {
-                props.load(is);
-            } else {
-                log.debug("{} not found on classpath; decision config relies on defaults", PROPERTIES_FILE);
-            }
-        } catch (IOException e) {
-            log.warn("Failed to load {} for decision config: {}", PROPERTIES_FILE, e.getMessage());
-        }
-        return props;
+        return EasyAIProperties.load();
     }
 
     @Override

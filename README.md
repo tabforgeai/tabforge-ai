@@ -207,7 +207,7 @@ log.info("Triage: {}", d.summary());   // urgent=0.91, team=technical, severity=
 
 ### What you get
 
-- **Opt-in tools** — mark methods with `@EasyTool` and pass any POJO or `@Inject`-ed EJB to `.withTools()`. Only annotated methods are callable, so a prompt-injected model can't reach `cancelOrder`/`deleteUser` by accident. No schema, no config. *(Escape hatch `withAllPublicMethodsAsTools()` restores expose-everything for throwaway prototypes.)*
+- **Opt-in tools** — mark methods with `@EasyTool` and pass any POJO or `@Inject`-ed EJB to `.withTools()`. Only annotated methods are callable, so a prompt-injected model can't reach `cancelOrder`/`deleteUser` by accident. No schema, no config. *(Escape hatch `withAllPublicMethodsAsTools()` restores expose-everything for throwaway prototypes.)* A tool source that yields no tools at all is logged as a warning naming the class — silence there once hid an agent with an empty catalog for months.
 - **Role-gated tools** — add `@EasyGuard(roles = "FINANCE_MANAGER")` next to `@EasyTool` and a caller without the role is never shown that tool at all. Not refused after the model picks it — *absent*, so the assistant cannot leak that the capability exists. Roles come from the container automatically; `withRoles(...)` covers your own login and unit tests. Fails closed. See below.
 - **EJB proxy support** — `@Stateless`, `@Stateful`, `@Singleton` beans work transparently. Container services (transactions, security, interceptors) are preserved.
 - **RAG from any source** — classpath, file path, or `byte[]` from a DMS, database BLOB, REST API, or user upload
@@ -466,6 +466,38 @@ If you are building on Jakarta EE, Spring AI is simply the wrong tool — it req
 <sub>Comparison reflects Spring AI 2.0.0-M8 (May 2026). Spring AI is a capable, broad framework; the point here is fit for the **Jakarta EE** runtime and the amount of wiring each task takes — not that Spring AI can't do these things. The tool-call cap gap is tracked upstream in [spring-ai#3333](https://github.com/spring-projects/spring-ai/issues/3333).</sub>
 
 EasyAI also works outside Jakarta EE — plain Java, unit tests, standalone apps. Just call `.build()` directly, no container needed.
+
+---
+
+### Where the API key comes from
+
+Four sources, most specific first:
+
+| | Source | Typical use |
+|---|---|---|
+| 1 | `.withApiKey("...")` on a builder | one call that must use a different account |
+| 2 | `EasyAI.configure(...)` in application code | set once at startup |
+| 3 | **`EASYAI_API_KEY` in the environment** | the deployment's own secret |
+| 4 | `easyai.api-key` in `easyai.properties` | local development |
+
+Any settings key becomes a variable name by one mechanical rule — uppercase, dots and dashes to
+underscores — so nothing has to be registered anywhere:
+
+```
+easyai.api-key           ->  EASYAI_API_KEY
+easyai.stt.api-key       ->  EASYAI_STT_API_KEY
+easyai.decision.api-key  ->  EASYAI_DECISION_API_KEY
+easyai.base-url          ->  EASYAI_BASE_URL
+```
+
+The environment sits **above** the properties file because the file is baked into the WAR and is the
+same in every environment, while the variable is what tells them apart. It sits **below** anything
+written in Java, because code that names a key is a deliberate instruction and must not be overruled
+by a variable someone exported months ago.
+
+A **blank** value in the file counts as no value, so the environment still gets its turn. That case is
+not hypothetical: a properties file with `easyai.api-key=` is exactly what a repository-safe file
+looks like, and before 4.1.0 it was also a dead end.
 
 ---
 

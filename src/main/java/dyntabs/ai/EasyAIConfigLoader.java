@@ -1,7 +1,5 @@
 package dyntabs.ai;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.Properties;
 
 import org.slf4j.Logger;
@@ -14,8 +12,6 @@ import org.slf4j.LoggerFactory;
 public final class EasyAIConfigLoader {
 
     private static final Logger log = LoggerFactory.getLogger(EasyAIConfigLoader.class);
-    private static final String PROPERTIES_FILE = "easyai.properties";
-
     private EasyAIConfigLoader() {
     }
 
@@ -95,19 +91,13 @@ public final class EasyAIConfigLoader {
         return merged.build();
     }
 
+    /**
+     * Reads the shared settings, with environment variables filling whatever the file leaves blank.
+     *
+     * @return the effective settings
+     * @see EasyAIProperties
+     */
     private static Properties loadProperties() {
-        Properties props = new Properties();
-        try (InputStream is = Thread.currentThread().getContextClassLoader()
-                .getResourceAsStream(PROPERTIES_FILE)) {
-            if (is != null) {
-                props.load(is);
-                log.debug("Loaded EasyAI configuration from {}", PROPERTIES_FILE);
-            } else {
-                log.debug("{} not found on classpath, using defaults", PROPERTIES_FILE);
-            }
-        } catch (IOException e) {
-            log.warn("Failed to load {}: {}", PROPERTIES_FILE, e.getMessage());
-        }
-        return props;
+        return EasyAIProperties.load();
     }
 }
