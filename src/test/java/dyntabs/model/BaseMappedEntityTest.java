@@ -2,6 +2,12 @@ package dyntabs.model;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -132,5 +138,62 @@ class BaseMappedEntityTest {
         assertThat(new LegacyInvoice(7)).isEqualTo(new LegacyInvoice(7));
         assertThat(new LegacyInvoice(7)).isNotEqualTo(new LegacyInvoice(8));
         assertThat(new LegacyInvoice(null)).isNotEqualTo(new LegacyInvoice(null));
+    }
+
+    @Test
+    @DisplayName("equal entities hash alike, so a HashSet treats them as one")
+    void equalEntitiesHashAlike() {
+        Invoice a = new Invoice(7);
+        Invoice b = new Invoice(7);
+
+        assertThat(a).isEqualTo(b);
+        assertThat(a.hashCode()).isEqualTo(b.hashCode());
+        assertThat(new HashSet<>(List.of(a, b))).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("the hash does not move when persist assigns the id — the bug this fixes")
+    void hashSurvivesTheIdBeingAssigned() {
+        Invoice unsaved = new Invoice(null);
+        int before = unsaved.hashCode();
+
+        Set<Invoice> batch = new HashSet<>();
+        batch.add(unsaved);
+
+        unsaved.setId(4711);                     // what the provider does during persist
+
+        assertThat(unsaved.hashCode())
+                .as("a hash that changes mid-life loses the object inside the set")
+                .isEqualTo(before);
+        assertThat(batch).contains(unsaved);
+        assertThat(batch.iterator().next()).isSameAs(unsaved);
+    }
+
+    @Test
+    @DisplayName("an entity still works as a HashMap key after it is saved")
+    void worksAsAMapKeyAcrossPersist() {
+        Invoice key = new Invoice(null);
+        Map<Invoice, String> notes = new HashMap<>();
+        notes.put(key, "draft");
+
+        key.setId(99);
+
+        assertThat(notes.get(key)).isEqualTo("draft");
+    }
+
+    @Test
+    @DisplayName("two unsaved entities stay distinct in a set, because they are distinct rows")
+    void twoUnsavedEntitiesStayDistinct() {
+        assertThat(new HashSet<>(List.of(new Invoice(null), new Invoice(null)))).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("same id, different entity classes: two members, not one")
+    void differentClassesWithTheSameIdAreTwoMembers() {
+        Set<BaseMappedEntity> mixed = new HashSet<>();
+        mixed.add(new Invoice(5));
+        mixed.add(new Payment(5));
+
+        assertThat(mixed).hasSize(2);
     }
 }

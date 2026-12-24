@@ -49,12 +49,50 @@ import jakarta.persistence.MappedSuperclass;
  * therefore <em>not</em> equal — which is the conventional choice for JPA, because two rows that do
  * not exist yet are not the same row.</p>
  *
- * <p><b>Known limitations, stated rather than hidden.</b> This class overrides {@code equals} and
- * does not override {@code hashCode}, so instances do not behave correctly in a {@code HashSet} or
- * as {@code HashMap} keys — which includes a {@code @OneToMany} collection mapped as a {@code Set}.
- * It also compares concrete class names, so an entity and a lazily loaded provider proxy of the
- * same row compare as different. Both are worth fixing before this class is relied on; neither is
- * fixed here, because changing identity semantics is a decision, not a move.</p>
+ * <h2>Why {@code hashCode} ignores the id</h2>
+ *
+ * <p>{@code hashCode} is derived from the concrete class name alone, never from the id. That looks
+ * wrong until you follow one entity through a transaction:</p>
+ *
+ * <pre>{@code
+ * Invoice invoice = new Invoice();        // id == null
+ * Set<Invoice> batch = new HashSet<>();
+ * batch.add(invoice);                     // filed in the bucket for hash H
+ * em.persist(invoice);                    // the provider assigns id = 4711
+ * batch.contains(invoice);                // looks in the bucket for hash H
+ * }</pre>
+ *
+ * <p>Had the hash included the id, {@code persist} would have moved the entity's hash while it sat
+ * in the set, and {@code contains} would search the wrong bucket — reporting that the set does not
+ * hold an object it demonstrably does. A hash that cannot change during an object's life is the
+ * only kind a mutable primary key allows. Using the class <em>name</em> rather than the class object
+ * is deliberate too: it is exactly what {@link #equals(Object)} compares, so the two agree even in
+ * the odd case of the same entity class loaded by two class loaders.</p>
+ *
+ * <h2>Known limitation, stated rather than hidden</h2>
+ *
+ * <p>{@code equals} compares concrete class names, so an entity and a lazily loaded provider proxy
+ * of the same row compare as <em>different</em>. This bites Hibernate, which generates a proxy
+ * subclass; it does not bite EclipseLink, which weaves the entity class itself.</p>
+ *
+ * <p><b>Do not "fix" it with the usual recipe.</b> The common advice is to accept anything mutually
+ * assignable, so that a proxy subclass passes. That recipe breaks transitivity, which was measured,
+ * not assumed:</p>
+ *
+ * <pre>{@code
+ * Order        o = new Order(5);
+ * SpecialOrder s = new SpecialOrder(5);   // extends Order
+ * RushOrder    r = new RushOrder(5);      // extends Order
+ *
+ * o.equals(s)  ->  true
+ * o.equals(r)  ->  true
+ * s.equals(r)  ->  false                  // transitivity demands true
+ * }</pre>
+ *
+ * <p>An intransitive {@code equals} is worse than the limitation it removes: it fails silently,
+ * inside collections, long after the code that caused it. A real fix needs the provider's own
+ * un-proxying call, which is not portable JPA, so it belongs in the application's subclass where the
+ * provider is known — not here.</p>
  *
  * @author DynTabs
  * @since 4.1.0 (moved from the root package {@code model}, which collided with the package name
@@ -106,5 +144,24 @@ public abstract class BaseMappedEntity implements Serializable {
 
         return (this.getId() != null) && (other.getId() != null)
                 && (this.getId().longValue() == other.getId().longValue());
+    }
+
+    /**
+     * Returns a hash consistent with {@link #equals(Object)} and stable for the object's whole life.
+     *
+     * <p>Derived from the concrete class name only — never from the id, which the provider assigns
+     * during {@code persist}. See the class JavaDoc for the transaction that makes an id-based hash
+     * lose entities inside a {@code HashSet}.</p>
+     *
+     * <p>The cost is honest: every instance of one entity class hashes to the same bucket, so a
+     * {@code HashSet} of a single entity type degrades to a linear scan. For the collection sizes JPA
+     * entity graphs actually hold, that is a far better trade than a set that cannot find what it
+     * contains.</p>
+     *
+     * @return the concrete class name's hash
+     */
+    @Override
+    public int hashCode() {
+        return getClass().getName().hashCode();
     }
 }
