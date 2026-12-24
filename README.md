@@ -586,6 +586,27 @@ PrimeFaces 16 dropped the `javax.*` artifacts, so the dependency no longer takes
 </dependency>
 ```
 
+**Using only the AI half? One startup message is expected.** The jar carries both halves, so a WAR
+that uses `EasyAI` without PrimeFaces will log this once at deployment:
+
+```
+SEVERE: Class [ org/primefaces/event/TabChangeEvent ] not found
+```
+
+Nothing is wrong. The container scans the jar's classes, reaches `DynTabManager`, and cannot resolve
+a type in the signature of a method it is never going to call. Deployment continues and every AI
+feature works — this was verified on GlassFish 8 with a WAR that has no PrimeFaces at all. The level
+is the container's choice, not ours, and there is no way to lower it from inside a library.
+
+You will also see one line from the library itself:
+
+```
+WARN  No DynTabConfig bean was found, so no tabs will open at startup ...
+```
+
+which ends with *"If it only uses the AI features, this message is expected and can be ignored."*
+Adding PrimeFaces and a `DynTabConfig` silences both, but neither has to be silenced.
+
 **Optional RAG & Milvus dependencies.** As of **3.1.0**, the RAG and Milvus integrations
 (`langchain4j-easy-rag`, `langchain4j-milvus`) are marked `optional`, so they no longer bloat your
 WAR by default. A chat- or tools-only app needs nothing extra. They are loaded lazily (only when you
