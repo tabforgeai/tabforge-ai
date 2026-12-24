@@ -10,9 +10,11 @@ dyntabs.ai.event
 dyntabs.ai.extract
 dyntabs.ai.flow
 dyntabs.ai.rag
+dyntabs.ai.security
 dyntabs.ai.voice
 dyntabs.annotation
 dyntabs.interfaces
+dyntabs.model
 dyntabs.scope
 model
 security

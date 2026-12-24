@@ -43,34 +43,38 @@ Then decide the version number by what actually changed:
 - a fix with no API change → **patch**
 - a removal, rename or signature change → **major**
 
-## 2. Set the version everywhere
+## 2. Set the library's version — the library's only
 
-Four poms name a version, and one of them names it twice.
+Only one pom changes here, and it must change before step 4: **Maven Central does not accept a
+`-SNAPSHOT` version at all**, so `mvn deploy` on `4.1.0-SNAPSHOT` has nowhere to go.
 
 ```bash
-# tabforge-ai
-mvn versions:set -DnewVersion=4.1.0 -DgenerateBackupPoms=false
-
-# tabforge-ai-demo and tabforge-ai-starter: their OWN version, and the dependency
-mvn versions:set -DnewVersion=4.1.0 -DgenerateBackupPoms=false
-mvn versions:use-dep-version -Dincludes=io.github.tabforgeai:tabforge-ai -DdepVersion=4.1.0 -DforceVersion=true -DgenerateBackupPoms=false
-
-# pf-modern-template — only if the template itself changed
+# in tabforge-ai
 mvn versions:set -DnewVersion=4.1.0 -DgenerateBackupPoms=false
 ```
 
-Check every one before committing:
+> ### Do not touch the demo and starter yet
+>
+> It is tempting to set all four poms in one sitting. Do not: it breaks downstream CI in a way that
+> **cannot be fixed until Central serves the jar.**
+>
+> | Dependency in the demo/starter pom | What their CI does |
+> |---|---|
+> | `4.1.0-SNAPSHOT` | builds the library from source → green |
+> | `4.1.0`, before Central has it | `Could not find artifact` → red, with no remedy |
+>
+> The from-source fallback keys on the suffix `-SNAPSHOT`. Name a release version the world cannot
+> resolve yet and the fallback switches itself off, exactly when it is needed. The downstream poms
+> move in **step 5**, after the jar is provably fetchable — never before.
+>
+> So a SNAPSHOT dependency making downstream CI red is not a defect and does not block a release;
+> a release version that resolves nowhere is both.
+
+`pf-modern-template` carries its own version and is released only if the template itself changed:
 
 ```bash
-awk '/<artifactId>tabforge-ai<\/artifactId>/{f=1; next} f && /<version>/{gsub(/.*<version>|<\/version>.*/, ""); print; exit}' pom.xml
+mvn versions:set -DnewVersion=4.1.0 -DgenerateBackupPoms=false
 ```
-
-> **A SNAPSHOT dependency turns downstream CI red, and it is not a defect.** Between releases the
-> demo and starter point at `4.1.0-SNAPSHOT`, which exists only on the author's machine — Central
-> never serves snapshots. Their workflows handle this: when the pom names a SNAPSHOT they build the
-> library from source first, and the log says which library the build tested. After this step names
-> a real version those steps become no-ops on their own. Nothing to remember, nothing to revert.
-
 ## 3. Regenerate the API docs — but only if the API changed
 
 ```bash
@@ -106,10 +110,27 @@ curl -sI https://repo1.maven.org/maven2/io/github/tabforgeai/tabforge-ai/4.1.0/t
 # HTTP/1.1 200 OK   ⟵ only now is the next step possible
 ```
 
-## 5. Build the downstream projects against the real thing
+## 5. Move the downstream projects onto the release
 
-With the release on Central, the demo and starter must build from it — not from the author's `~/.m2`,
-which still holds the snapshot and will happily hide a packaging mistake:
+**Only now**, with the `200 OK` from step 4 in hand. In `tabforge-ai-demo` and
+`tabforge-ai-starter`, two versions change: the project's own, and the dependency.
+
+```bash
+mvn versions:set -DnewVersion=4.1.0 -DgenerateBackupPoms=false
+mvn versions:use-dep-version -Dincludes=io.github.tabforgeai:tabforge-ai \
+    -DdepVersion=4.1.0 -DforceVersion=true -DgenerateBackupPoms=false
+```
+
+Check what the pom now asks for — this is the exact line their CI runs, so it answers the same
+question the build will:
+
+```bash
+awk '/<artifactId>tabforge-ai<\/artifactId>/{f=1; next} f && /<version>/{gsub(/.*<version>|<\/version>.*/, ""); print; exit}' pom.xml
+# 4.1.0   ⟵ the dependency, not the project's own version
+```
+
+Then build from Central, not from the author's `~/.m2` — which still holds the snapshot and will
+happily hide a packaging mistake:
 
 ```bash
 mvn -U clean package      # -U forces a fresh look at the remote repository
@@ -122,9 +143,12 @@ gh run list --repo tabforgeai/tabforge-ai-demo     --limit 1
 gh run list --repo tabforgeai/tabforge-ai-starter- --limit 1
 ```
 
+The log line those runs print should now read *"Library 4.1.0 is a release: it will come from Maven
+Central"* — which is the whole point of the check, and confirms the from-source fallback has gone
+quiet on its own.
+
 A badge that has been red for a day teaches everyone to stop reading badges. If a run is red here,
 the release stops here.
-
 ## 6. Tag and release, all five
 
 ```bash
@@ -165,13 +189,15 @@ State the fix in the same sentence as the problem: *"add `case GUARD ->` (or a `
 ## The checklist, with nothing to read
 
 ```
+[ ] git status --porcelain -- src/ is EMPTY (a test left untracked ships code nobody verifies)
 [ ] mvn clean install — green
 [ ] consumer check — green
-[ ] versions set in all 4 poms (demo & starter: own version AND the dependency)
+[ ] LIBRARY version set to 4.1.0 (demo & starter stay on SNAPSHOT until step 5)
 [ ] docs/apidocs regenerated — only if a public type changed
 [ ] mvn -P release clean deploy, then PRESS PUBLISH at central.sonatype.com
 [ ] curl repo1.maven.org — 200 before going on
-[ ] demo & starter: mvn -U clean package, push, CI green (checked, not assumed)
+[ ] demo & starter: NOW set own version + dependency, mvn -U clean package, push
+[ ] demo & starter CI green (checked, not assumed)
 [ ] tags on all five repos — none skipped
 [ ] layout ZIP attached to the pf-modern-template release
 [ ] release notes name every source-incompatible change and its one-line fix
