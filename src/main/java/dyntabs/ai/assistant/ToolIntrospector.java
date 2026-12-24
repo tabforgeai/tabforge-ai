@@ -8,6 +8,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 import dev.langchain4j.agent.tool.ToolSpecification;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import dev.langchain4j.model.chat.request.json.JsonObjectSchema;
 import dyntabs.ai.annotation.EasyTool;
 
@@ -27,14 +30,34 @@ import dyntabs.ai.annotation.EasyTool;
  */
 public final class ToolIntrospector {
 
+    /** Logs the one thing this class can usefully complain about: a tool source that gave nothing. */
+    private static final Logger LOG = LoggerFactory.getLogger(ToolIntrospector.class);
+
     private ToolIntrospector() {
     }
 
     /** Jakarta EJB annotation class names to detect on the superclass. */
-    private static final String[] EJB_ANNOTATIONS = {
+    /**
+     * Annotations that mark a class the container will hand out behind a generated subclass.
+     *
+     * <p>EJB and normal-scoped CDI beans are both proxied, and a proxy is what breaks parameter
+     * names: the generated override is compiled at runtime without the {@code MethodParameters}
+     * attribute, so reflection on it reports {@code arg0}, {@code arg1}. The real class, compiled
+     * with {@code -parameters}, has the names - so the fix is to look there instead.</p>
+     *
+     * <p>{@code @Dependent} is listed although it is not proxied: it costs nothing and spares the
+     * next reader from wondering whether its absence was deliberate.</p>
+     */
+    private static final String[] PROXIED_BEAN_ANNOTATIONS = {
         "jakarta.ejb.Stateless",
         "jakarta.ejb.Stateful",
-        "jakarta.ejb.Singleton"
+        "jakarta.ejb.Singleton",
+        "jakarta.enterprise.context.ApplicationScoped",
+        "jakarta.enterprise.context.SessionScoped",
+        "jakarta.enterprise.context.RequestScoped",
+        "jakarta.enterprise.context.ConversationScoped",
+        "jakarta.enterprise.context.Dependent",
+        "jakarta.inject.Singleton"
     };
 
     /**
@@ -75,13 +98,19 @@ public final class ToolIntrospector {
 
         for (Object obj : toolObjects) {
             Class<?> targetClass = resolveTargetClass(obj);
+            int foundOnThisObject = 0;
 
             for (Method method : targetClass.getDeclaredMethods()) {
                 if (isEligible(method, exposeAll)) {
                     ToolSpecification spec = buildSpecification(method);
-                    // Use the proxy (obj) as invocation target, not the unwrapped class
+                    // Use the proxy (obj) as invocation target, not the invocation class
                     result.add(new ToolMethod(spec, obj, method));
+                    foundOnThisObject++;
                 }
+            }
+
+            if (foundOnThisObject == 0) {
+                warnAboutAToolObjectWithNoTools(targetClass, exposeAll);
             }
         }
 
@@ -89,15 +118,51 @@ public final class ToolIntrospector {
     }
 
     /**
-     * Resolves the actual bean class behind a CDI/EJB proxy.
+     * Warns that an object offered as a tool source contributed nothing.
      *
-     * <p>CDI containers (Weld, OpenWebBeans, etc.) create proxy subclasses
-     * when injecting EJB beans. The proxy class itself has no business methods
-     * declared — they live on the superclass (the real bean class). This method
-     * detects whether the object is such a proxy by checking if the superclass
-     * carries a Jakarta EJB annotation ({@code @Stateless}, {@code @Stateful},
-     * or {@code @Singleton}). If so, the superclass is returned for method
-     * discovery; otherwise the object's own class is returned.</p>
+     * <p>This exists because of a real, shipped bug: the starter project passed a service with three
+     * useful methods to {@code withServices(...)}, none of them annotated, and got an agent with an
+     * empty tool catalog. Nothing failed, nothing was logged, and the agent politely explained it
+     * could not help — for months. Only a measurement found it.</p>
+     *
+     * <p>It is a warning and not an exception on purpose: passing an object that yields no tools can
+     * be legitimate, and breaking a build over a style choice would be worse than the silence. But
+     * silence is the wrong default, because the mistake it hides looks exactly like a working
+     * application.</p>
+     *
+     * @param targetClass the class that contributed no tools, already unwrapped from any proxy
+     * @param exposeAll   whether the escape hatch was in use, which changes the advice
+     */
+    private static void warnAboutAToolObjectWithNoTools(Class<?> targetClass, boolean exposeAll) {
+        if (exposeAll) {
+            LOG.warn("{} was passed as a tool source but has no public methods, so the model gets"
+                    + " no tools from it.", targetClass.getName());
+        } else {
+            LOG.warn("{} was passed as a tool source but has no @EasyTool methods, so the model gets"
+                    + " no tools from it. Annotate the methods you want callable with @EasyTool, or"
+                    + " use withAllPublicMethodsAsTools()/withAllPublicMethodsAsServices() for a"
+                    + " prototype.", targetClass.getName());
+        }
+    }
+
+    /**
+     * Resolves the actual bean class behind a container proxy.
+     *
+     * <p>Jakarta containers hand out generated subclasses for both EJBs and normal-scoped CDI beans.
+     * The proxy declares overrides that delegate to the real instance, and those overrides are
+     * generated at runtime — <b>without</b> the {@code MethodParameters} attribute that
+     * {@code -parameters} writes. Read a proxy and every argument is called {@code arg0},
+     * {@code arg1}; read the bean class and they keep the names the developer chose.</p>
+     *
+     * <p><b>Why that matters more than it looks.</b> A tool's parameter names are part of what the
+     * model reads when it decides how to call it. {@code checkStock(arg0, arg1)} forces it to infer
+     * from the description what {@code checkStock(prodName, quantity)} states outright. This was
+     * found in a live demo: {@code @Stateless} services described themselves properly while
+     * {@code @ApplicationScoped} ones did not, because only the EJB proxy was being unwrapped.</p>
+     *
+     * <p>The test is the superclass: if it carries a bean-defining annotation from
+     * {@link #PROXIED_BEAN_ANNOTATIONS}, the object is treated as a proxy and the superclass is used
+     * for discovery. A plain subclass of a plain class is left alone.</p>
      *
      * @param obj the tool object (possibly a proxy)
      * @return the class to use for method discovery
@@ -107,7 +172,7 @@ public final class ToolIntrospector {
         Class<?> superclass = clazz.getSuperclass();
 
         if (superclass != null && superclass != Object.class) {
-            if (hasEjbAnnotation(superclass)) {
+            if (isProxiedBeanClass(superclass)) {
                 return superclass;
             }
         }
@@ -115,11 +180,11 @@ public final class ToolIntrospector {
         return clazz;
     }
 
-    private static boolean hasEjbAnnotation(Class<?> clazz) {
+    private static boolean isProxiedBeanClass(Class<?> clazz) {
         for (Annotation annotation : clazz.getAnnotations()) {
             String annotationName = annotation.annotationType().getName();
-            for (String ejbAnnotation : EJB_ANNOTATIONS) {
-                if (annotationName.equals(ejbAnnotation)) {
+            for (String beanAnnotation : PROXIED_BEAN_ANNOTATIONS) {
+                if (annotationName.equals(beanAnnotation)) {
                     return true;
                 }
             }
