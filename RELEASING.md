@@ -129,12 +129,23 @@ awk '/<artifactId>tabforge-ai<\/artifactId>/{f=1; next} f && /<version>/{gsub(/.
 # 4.1.0   ⟵ the dependency, not the project's own version
 ```
 
-Then build from Central, not from the author's `~/.m2` — which still holds the snapshot and will
-happily hide a packaging mistake:
+Then build it the way a stranger would. This is not what `-U` does: **for a release version Maven
+uses the local copy and never asks the remote at all** — `-U` only re-checks snapshots and failed
+lookups. Since `mvn install` in step 1 put `4.1.0` into `~/.m2`, a plain build proves nothing about
+what Central actually serves. Take the local copy out of the way first:
 
 ```bash
-mvn -U clean package      # -U forces a fresh look at the remote repository
+mv ~/.m2/repository/io/github/tabforgeai/tabforge-ai/4.1.0 /tmp/   # or anywhere
+mvn clean package
 ```
+
+The log must then show the download, which is the only real evidence:
+
+```
+Downloaded from central: .../tabforge-ai/4.1.0/tabforge-ai-4.1.0.jar (212 kB)
+```
+
+Put the directory back afterwards, or simply let the build refill it.
 
 Push, and then **look at the result**:
 
@@ -196,7 +207,7 @@ State the fix in the same sentence as the problem: *"add `case GUARD ->` (or a `
 [ ] docs/apidocs regenerated — only if a public type changed
 [ ] mvn -P release clean deploy, then PRESS PUBLISH at central.sonatype.com
 [ ] curl repo1.maven.org — 200 before going on
-[ ] demo & starter: NOW set own version + dependency, mvn -U clean package, push
+[ ] demo & starter: NOW set own version + dependency; move ~/.m2/.../4.1.0 aside, build, SEE the download; push
 [ ] demo & starter CI green (checked, not assumed)
 [ ] tags on all five repos — none skipped
 [ ] layout ZIP attached to the pf-modern-template release
