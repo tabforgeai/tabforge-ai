@@ -1900,6 +1900,679 @@
   live, how long they are kept, what happens when the sink is down -- is the
   application's decision, and that is where it stays.
 
+================================================================================
+  USE CASE 16: Drop-to-Fill (A Document Fills A Form You Already Have)
+================================================================================
+
+  A user drags an invoice onto your "New invoice" dialog. The fields fill
+  themselves. Each filled field is marked, and hovering it shows the exact line
+  of the document that value came from. A field the document never mentions
+  stays EMPTY and says why.
+
+  This chapter is a recipe. Follow it top to bottom with the documents shipped
+  in the demo and you will have a working drop zone. Nothing here is theory;
+  every number and every line quoted below was measured against those files.
+
+  --- The documents you will use ---
+
+  The demo ships them under src/main/webapp/samples/ (a public path, so a
+  running demo serves them at /samples/<name>):
+
+    faktura_djordjevic.docx          a Serbian invoice, two line items
+    faktura_djordjevic_pogresan_zbir.docx   the same, with a WRONG total
+    faktura_slika.pdf                the same invoice as a PICTURE, no text
+    invoice_0000001.pdf              an English invoice, one line item
+    ponuda_slusalice.txt             a Serbian supplier offer for a product
+
+  We will follow TWO of them end to end: faktura_djordjevic.docx into the
+  invoice dialog, and ponuda_slusalice.txt into a completely different form,
+  the product dialog. Then faktura_slika.pdf, to show what changes when the
+  page is a photograph (answer: nothing in your code).
+
+  --- What you need before you start ---
+
+    <dependency>
+        <groupId>io.github.tabforgeai</groupId>
+        <artifactId>tabforge-ai</artifactId>
+        <version>4.2.0</version>
+    </dependency>
+
+    <!-- Reading .docx/.pdf/.txt needs Tika. It is <optional> in tabforge-ai so
+         that a chat-only WAR does not carry it, which means YOU must add it. -->
+    <dependency>
+        <groupId>dev.langchain4j</groupId>
+        <artifactId>langchain4j-easy-rag</artifactId>
+        <version>1.16.3-beta26</version>
+    </dependency>
+
+  And in web.xml, on the Faces Servlet. Without this, PrimeFaces' uploader
+  silently does nothing - no error, no file, no clue:
+
+    <servlet>
+        <servlet-name>Faces Servlet</servlet-name>
+        <servlet-class>jakarta.faces.webapp.FacesServlet</servlet-class>
+        <multipart-config>
+            <max-file-size>10485760</max-file-size>
+        </multipart-config>
+    </servlet>
+
+
+================================================================================
+  WALKTHROUGH A: faktura_djordjevic.docx -> the invoice dialog
+================================================================================
+
+  --- STEP 0: look at the document ---
+
+  This is what Tika pulls out of that .docx (758 characters, abridged):
+
+    FAKTURA
+    Datum: 25.12.2026.
+    Broj fakture: 1/26
+    Rok za uplatu: 24.01.2027.
+    FlexPro Software d.o.o.
+    RACUN ZA:
+    Naziv firme: Đorđević Trgovina d.o.o.
+    Adresa: Kraljevića Marka 10
+        OPIS            KOL.    CENA            UKUPNO
+        Dizajn web sajta   1 kom   1.500,00 RSD    1.500,00 RSD
+        Izrada aplikacije  1 kom   2.000,00 RSD    2.000,00 RSD
+        Ukupno:                                    3.500,00 RSD
+    NAPOMENA:
+    Molimo uplatu u celosti do navedenog roka.
+    Obveznik nije u sistemu PDV-a.
+
+  Note what is NOT in it: no field called "currency", no "customer id", and
+  nothing that looks like a free-text description of the invoice as a whole.
+  Remember that - it decides the result.
+
+  --- STEP 1: the form you already have ---
+
+  Nothing about your form changes. These are the component ids as they already
+  stand in the demo's orders.xhtml - you are going to reuse them as they are:
+
+    <p:selectOneMenu  id="customer"      value="#{bean.invoiceCustomerId}" />
+    <p:inputText      id="invoiceNumber" value="#{bean.invoiceNumber}" />
+    <p:datePicker     id="issueDate"     value="#{bean.issueDate}" />
+    <p:datePicker     id="dueDate"       value="#{bean.dueDate}" />
+    <p:selectOneMenu  id="currency"      value="#{bean.currency}" />
+    <p:inputNumber    id="totalAmount"   value="#{bean.totalAmount}" />
+    <p:inputText      id="description"   value="#{bean.description}" />
+    <p:inputTextarea  id="note"          value="#{bean.note}" />
+
+  Write those ids down. They are the only contract between the document and
+  the screen.
+
+  --- STEP 2: one class that says what you want out of the document ---
+
+  This is the whole mapping layer. One field per form field, and the @FillField
+  annotation naming the component id from STEP 1:
+
+    public class InvoiceDraft {
+
+        @FillField(component = "customer", resolver = CustomerResolver.class)
+        private String billedTo;
+
+        @FillField(component = "invoiceNumber")
+        private String invoiceNumber;
+
+        @FillField(component = "issueDate")
+        private LocalDate issueDate;
+
+        @FillField(component = "dueDate")
+        private LocalDate dueDate;
+
+        @FillField(component = "currency", oneOf = { "USD", "EUR", "RSD" })
+        private String currency;
+
+        @FillField(component = "totalAmount")
+        private BigDecimal totalAmount;
+
+        @FillField(component = "description")
+        private String description;
+
+        @FillField(component = "note")
+        private String note;
+
+        // A table is not one decision, so it carries NO @FillField.
+        // It is filled, but the engine does not try to put it in a component.
+        private List<LineItem> items;
+
+        // ... getters and setters ...
+    }
+
+    public record LineItem(String description, BigDecimal quantity, String unit,
+                           BigDecimal unitPrice, BigDecimal lineTotal) { }
+
+  THREE RULES, and each one costs you if you break it:
+
+    1. Use Integer, Double, BigDecimal - never int, double. A primitive cannot
+       say "the document was silent": 0 and false look exactly like values that
+       were read. The engine refuses a primitive outright, with a message that
+       names the field and the type to use instead. This is not pedantry - it
+       was found by a real field that filled itself with 0 and cited an
+       unrelated date as its source.
+
+    2. The FIELD NAME is your prompt. Only the field name and its type reach
+       the model - no annotation steers it. "billedTo" is what makes the model
+       pick "Naziv firme: Đorđević Trgovina d.o.o." out of a page that also
+       names the sender, FlexPro Software d.o.o.
+
+    3. For a closed set of values, prefer an enum (see WALKTHROUGH B). oneOf is
+       a filter applied AFTER the model answered; an enum is part of the
+       question.
+
+  --- STEP 3: the resolver, for a field the form stores as a code ---
+
+  The form stores a customer ID; the document says a company name. Something
+  has to look it up, and that something is YOUR code - the engine never
+  guesses, and never "takes the first hit":
+
+    @ApplicationScoped
+    public class CustomerResolver implements FillResolver<Long> {
+
+        @Inject
+        private CustomerCatalog customers;
+
+        @Override
+        public Resolution<Long> resolve(String fromDocument) {
+            List<Customer> hits = customers.findByNameLike(fromDocument);
+
+            if (hits.size() == 1) {
+                Customer only = hits.get(0);
+                return Resolution.of(only.id(), only.name());
+            }
+            if (hits.isEmpty()) {
+                return Resolution.notFound(
+                        "no customer matches \"" + fromDocument + "\"");
+            }
+            return Resolution.ambiguous(hits.size() + " customers match - choose one");
+        }
+    }
+
+  Three outcomes, and TWO of them refuse to fill the field. "Ambiguous" is not
+  an error - it is the honest answer when two customers are called Đorđević,
+  and it reaches the user as the reason the field stayed empty.
+
+  A resolver must be a CDI bean; the engine looks it up by type.
+
+  --- STEP 4: the bean method that runs when a file is dropped ---
+
+    @Inject private DocumentReader documentReader;   // see STEP 6
+    @Inject private FillEngine fillEngine;
+
+    private final Map<String, String> aiSource = new LinkedHashMap<>();
+    private String fillSummary;
+
+    public void handleInvoiceDrop(FileUploadEvent event) {
+        String fileName = event.getFile().getFileName();
+        byte[] bytes = event.getFile().getContent();
+
+        DocumentReader.Reading reading = documentReader.read(bytes, fileName);
+        if (!reading.usable()) {
+            fillSummary = reading.explain(fileName);
+            return;
+        }
+        String text = reading.text();
+
+        InvoiceDraft draft = EasyAI.extract(InvoiceDraft.class).from(text);
+        FillResult result = fillEngine.fill(draft, text);
+
+        aiSource.clear();
+        for (FilledField field : result.filled()) {
+            apply(field.componentId(), field.value());
+            aiSource.put(field.componentId(), field.sourceText());
+        }
+        fillSummary = result.summary(fileName);
+    }
+
+  Four lines do the work: read the bytes, extract into the draft, run the
+  engine, loop over what it allowed.
+
+  --- STEP 5: putting a value into the form ---
+
+  This method is yours and cannot be anything else. The engine hands you a
+  component id and a value; only your bean knows where that lives:
+
+    private void apply(String componentId, Object value) {
+        switch (componentId) {
+            case "customer"      -> invoiceCustomerId = (Long) value;
+            case "invoiceNumber" -> invoiceNumber = (String) value;
+            case "issueDate"     -> issueDate = (LocalDate) value;
+            case "dueDate"       -> dueDate = (LocalDate) value;
+            case "currency"      -> currency = (String) value;
+            case "totalAmount"   -> totalAmount = (BigDecimal) value;
+            case "description"   -> description = (String) value;
+            case "note"          -> note = (String) value;
+            default -> log.warn("No property for component id {}", componentId);
+        }
+    }
+
+  It is eight lines and it is deliberate. A reflective "match the id to a
+  property name" helper would work for invoiceNumber and totalAmount, and then
+  fail SILENTLY on customer -> invoiceCustomerId - the half where a mistake is
+  expensive.
+
+  Plus the three small accessors the page needs:
+
+    public boolean isAiFilled(String id)  { return aiSource.containsKey(id); }
+    public String  getSourceOf(String id) { return aiSource.getOrDefault(id, ""); }
+    public void    clearMark(String id)   { aiSource.remove(id); }
+    public String  getFillSummary()       { return fillSummary; }
+
+  --- STEP 6: reading the bytes ---
+
+  DocumentReader is in the DEMO, not in the library, because it needs a vision
+  model and EasyAI does not offer one yet. Copy it from
+  tabforge-ai-demo/src/main/java/ai/fill/DocumentReader.java. It is short, and
+  it does exactly this:
+
+    Tika parses the bytes.
+      -> 100 characters or more?  use them. Origin.TEXT_LAYER
+      -> fewer, or Tika threw?    render page 1 with PDFBox and send the PNG to
+                                  a vision model, asking it for the page's TEXT.
+                                  Origin.VISION
+      -> still nothing?           Origin.UNREADABLE, and the user is told so.
+
+  Two details worth copying rather than reinventing:
+
+    - The threshold is 100 characters, not "is it blank". A PDF that is one
+      scanned image still yields a 22-character generator URL, which sails past
+      an isBlank() check and then produces a silent 0 of 8.
+    - On a page with NO text at all, Tika throws BlankDocumentException rather
+      than returning "". Catch it; it is a normal outcome, not a failure.
+
+  The vision model is asked to TRANSCRIBE THE PAGE, not to fill fields. That is
+  the decision that keeps everything else working: extract(), the resolvers and
+  the provenance tooltips all operate on text, and they do not care whether a
+  human or a model produced it.
+
+  --- STEP 7: the drop zone and the marker ---
+
+    <p:fileUpload id="invoiceDrop"
+                  listener="#{bean.handleInvoiceDrop}"
+                  mode="advanced" auto="true" dragDropSupport="true"
+                  multiple="false" update="invoicePanel">
+        <p:validateFile sizeLimit="10485760"
+                        allowTypes="/(\.|\/)(pdf|txt|docx|png|jpe?g)$/" />
+    </p:fileUpload>
+
+  NOTE for PrimeFaces 15 and newer: sizeLimit, fileLimit, allowTypes and the
+  invalid*Message attributes live on <p:validateFile>, NOT on <p:fileUpload>.
+  Left in the old place they are silently ignored.
+
+  The amber marker, per field:
+
+    <div class="field #{bean.isAiFilled('totalAmount') ? 'ai-filled' : ''}">
+        <p:outputLabel for="totalAmount">Amount</p:outputLabel>
+        <p:inputNumber id="totalAmount" value="#{bean.totalAmount}"
+                       title="#{bean.getSourceOf('totalAmount')}">
+            <p:ajax event="change" listener="#{bean.clearMark('totalAmount')}"
+                    update="invoicePanel" />
+        </p:inputNumber>
+    </div>
+
+    .ai-filled .ui-inputfield { border-left: 4px solid #f59e0b; }
+
+  The title attribute IS the provenance tooltip. The p:ajax is what makes the
+  marker disappear the moment a human edits the field - the claim "a machine
+  wrote this" is surrendered on first touch.
+
+  --- STEP 8: what you actually get ---
+
+  Drop faktura_djordjevic.docx and the dialog reports:
+
+    Filled 7 of 8 fields from faktura_djordjevic.docx.
+    description was left empty - the document does not mention it.
+    The invoice table has 2 rows.
+
+  Field by field, with the tooltip you see on hover:
+
+    FORM FIELD      VALUE IN THE FORM   TOOLTIP (the document's own line)
+    ------------    -----------------   --------------------------------------
+    customer        4712                Naziv firme: Đorđević Trgovina d.o.o.
+    invoiceNumber   1/26                Broj fakture: 1/26
+    issueDate       2026-12-25          Datum: 25.12.2026.
+    dueDate         2027-01-24          Rok za uplatu: 24.01.2027.
+    currency        RSD                 1.500,00 RSD
+    totalAmount     3500.00             3.500,00 RSD
+    note            Molimo uplatu...    assembled from 5 lines of the document
+    description     (empty)             -
+
+  Read that table twice, because four separate things are visible in it:
+
+    1. customer is 4712, an ID. The document never contains the number 4712 -
+       YOUR resolver produced it, and the tooltip still points at the line the
+       lookup started from.
+
+    2. totalAmount is 3500.00 and not 1500.00. "Ukupno: 3.500,00 RSD" is the
+       total; "1.500,00 RSD" is the first line item. The model read the table,
+       not the first money-shaped string on the page.
+
+    3. Look at the two date rows. The FORM shows 2026-12-25, because that
+       datePicker uses pattern="yyyy-MM-dd". The TOOLTIP shows
+       "Datum: 25.12.2026." - the document's own wording, with its trailing
+       dot. Neither is a conversion of the other: the engine holds a LocalDate
+       and renders it several ways (2026-12-25, 25.12.2026., 25.12.2026,
+       12/25/2026) to find which one the page actually used. Same for money:
+       the form holds 3500.00, the page said 3.500,00.
+
+    4. description is EMPTY, and that is the correct answer. Before the items
+       table existed, the model used to squeeze the line items into it -
+       "Dizajn web sajta; Izrada aplikacije". Now the rows go to the table where
+       they belong, and a free-text description of the invoice as a whole simply
+       is not in this document. 8 of 8 would have been eight filled fields of
+       which one was filled wrongly.
+
+  --- STEP 9: the table of line items ---
+
+  items carries no @FillField, so the engine ignores it - but extract() still
+  fills it, because the JSON skeleton it sends the model nests arrays:
+
+    { "billedTo": "string", "invoiceNumber": "string",
+      "items": [ { "description": "string", "quantity": "number",
+                   "unit": "string", "unitPrice": "number",
+                   "lineTotal": "number" } ] }
+
+  You read draft.getItems() yourself and put the rows wherever your table lives:
+
+    for (LineItem item : draft.getItems()) {
+        invoiceRows.add(new InvoiceRow(item,
+                        FillEngine.locate(text, item.description())));
+    }
+
+  FillEngine.locate(text, value) is public for exactly this: it is how you get a
+  provenance tooltip for something the engine did not fill itself.
+
+  --- STEP 10: proving it is not guessing ---
+
+  Drop faktura_djordjevic_pogresan_zbir.docx. It is the same invoice with one
+  character changed: the stated total reads 3.600,00 while the rows still add
+  up to 3.500,00. An amber warning appears immediately:
+
+    The rows add up to 3500.00 but the document states 3600.00.
+
+  That check is arithmetic in your own code - no model is involved:
+
+    BigDecimal sum = rows.stream().map(InvoiceRow::effectiveTotal)
+                         .reduce(BigDecimal.ZERO, BigDecimal::add);
+    boolean agree = sum.compareTo(statedTotal) == 0;   // compareTo, not equals:
+                                                       // 3500 and 3500.00 are
+                                                       // equal money
+
+
+================================================================================
+  WALKTHROUGH B: ponuda_slusalice.txt -> a completely different form
+================================================================================
+
+  Same engine, a form written long before any of this existed. The whole
+  document:
+
+    TECHNOVA SUPPLY d.o.o., Novi Sad
+    Ponuda br. P-2026/118
+    Datum: 20.12.2026.
+
+    Artikal: Bluetooth slusalice SoundMax Pro X2
+    Opis: Bezicne slusalice sa aktivnim potiskivanjem buke, Bluetooth 5.3,
+    trajanje baterije do 36 h, punjenje preko USB-C, tezina 248 g.
+    Kategorija: Elektronika
+    Jedinicna cena: 12.400,00 RSD
+    Na stanju: 48 kom
+    Garancija: 24 meseca
+    Rok isporuke: 5 radnih dana
+
+  The product dialog's ids: name, description, category, price, quantity -
+  where category is a <p:selectOneRadio> with the items Accessories, Clothing,
+  Electronics, Fitness.
+
+  The draft:
+
+    public class ProductDraft {
+        @FillField(component = "name")        private String name;
+        @FillField(component = "description") private String description;
+        @FillField(component = "category")    private ProductCategory category;
+        @FillField(component = "price")       private Double price;
+        @FillField(component = "quantity")    private Integer quantity;
+    }
+
+    public enum ProductCategory {
+        ACCESSORIES("Accessories"), CLOTHING("Clothing"),
+        ELECTRONICS("Electronics"), FITNESS("Fitness");
+
+        private final String formValue;
+        ProductCategory(String formValue) { this.formValue = formValue; }
+        public String formValue() { return formValue; }   // what the radio binds
+    }
+
+  Result:
+
+    Filled 5 of 5 fields from ponuda_slusalice.txt.
+
+    FORM FIELD   VALUE        TOOLTIP
+    ----------   ----------   -----------------------------------------------
+    name         Bluetooth…   Artikal: Bluetooth slusalice SoundMax Pro X2
+    category     Electronics  (a mapping, not a quotation)
+    price        12400.00     Jedinicna cena: 12.400,00 RSD
+    quantity     48           Na stanju: 48 kom
+
+  --- Why category is the interesting one ---
+
+  The document says "Elektronika". The form stores "Electronics". Nobody wrote
+  a translation table.
+
+  Because the field is an ENUM, the JSON skeleton sent to the model reads:
+
+    "category": "one of [ACCESSORIES, CLOTHING, ELECTRONICS, FITNESS]"
+
+  so the allowed values are part of the QUESTION, and the model answers
+  ELECTRONICS by itself. Declared as a String with oneOf = {...}, the same
+  document produced "Elektronika", which was then rejected and the field left
+  empty - because oneOf is a filter applied after the fact, and the model never
+  sees it.
+
+  RULE: a closed set of values belongs in the TYPE, where extraction sees it,
+  not in an annotation only the engine reads.
+
+  Your apply() then unwraps it:
+
+    case "category" -> productData.setCategory(
+                           ((ProductCategory) value).formValue());
+
+  --- Why quantity must be Integer ---
+
+  Delete the line "Na stanju: 48 kom" from the file and drop it again. The field
+  stays empty and the dialog says:
+
+    quantity was left empty - the document does not mention it.
+
+  Declared as int, the same run produced quantity = 0, wearing the amber marker
+  that claims a machine read it, and citing "Datum: 20.12.2026." as its source.
+  That is the single most expensive kind of bug in this whole feature, and it is
+  why the engine refuses primitives.
+
+
+================================================================================
+  THE THIRD DOCUMENT: faktura_slika.pdf, a page that is a photograph
+================================================================================
+
+  Drop it and you get:
+
+    Filled 7 of 8 fields from faktura_slika.pdf.
+    There was no text in the file, so the page was read as an image.
+
+  Your code did not change. Not one line. DocumentReader noticed there was no
+  text, rendered page 1 with PDFBox at a DPI computed to land near 1500 pixels
+  on the long edge (A4 -> 128 DPI -> 1060x1500, about 620 kB), sent the PNG to
+  the vision model and asked for a transcript. Everything downstream - extract(),
+  the resolver, the tooltips - ran on that transcript exactly as it runs on Tika
+  output.
+
+  One thing to plan for: it is SLOW. Measured on the same page, through the same
+  app:
+
+    text layer   about 5 seconds
+    image page   14 to 25 seconds
+
+  Show a busy indicator, or your users will think the dialog has frozen.
+
+  And give the vision model enough room to answer. The demo originally capped it
+  at 1024 tokens, which truncated the transcript - and what falls off the bottom
+  of an invoice is the totals.
+
+
+================================================================================
+  "THAT IS ALL VERY NICE, BUT MY DOCUMENT LOOKS NOTHING LIKE THESE"
+================================================================================
+
+  This is the question everyone reaches, so here is the honest answer first:
+
+    There is no layout configuration. There are no templates, no coordinates,
+    no per-vendor parsers, and nothing to train. Your document is handled by
+    exactly the same code as the samples. What you change is the DRAFT CLASS -
+    and usually only the field NAMES.
+
+  Here is the procedure, in the order that finds problems fastest.
+
+  --- 1. See what your document actually says ---
+
+  Before changing any code, add one line to your drop handler and drop your file
+  once:
+
+    String text = reading.text();
+    log.info("=== {} ===\n{}", fileName, text);    // delete this later
+
+  Read that log. This is the only input the model ever sees. If your PDF is a
+  scan, you will see the vision transcript here instead - still just text.
+
+  Most "it does not work" turns out to be visible at this step: the file was
+  password-protected, or page 2 holds the data and only page 1 is rendered, or
+  the document really does not contain the field you expected.
+
+  --- 2. Name your fields the way your document talks ---
+
+  ONLY the field name and its Java type reach the model. Nothing else. So the
+  field name is your prompt, and renaming it is how you steer the result.
+
+  Concretely, from the samples:
+
+    document says                      field name that finds it
+    ---------------------------------  --------------------------------
+    "Naziv firme:" under "RACUN ZA:"   billedTo
+    "Broj fakture:"                    invoiceNumber
+    "Rok za uplatu:"                   dueDate
+    "Na stanju: 48 kom"                quantity
+    "Jedinicna cena: 12.400,00 RSD"    price
+
+  If your invoices say "Zahtev br." instead of "Broj fakture", you do not touch
+  the engine - you name the field requestNumber, or orderReference, or whatever
+  your document would call it. A field named "x1" will fail on every document in
+  the world.
+
+  Two names on one page: if the document names both a sender and a receiver, a
+  field called "company" is a coin flip. "billedTo" is not.
+
+  --- 3. Pick the right Java type ---
+
+    the form holds        declare it as            why
+    -------------------   ----------------------   -----------------------------
+    text                  String
+    a date                LocalDate                parsed for you
+    money, a quantity     BigDecimal / Double /    NEVER int or double: a
+                          Integer                  primitive cannot say "absent"
+    one of N choices      an enum                  the choices reach the model
+    a lookup code (id)    String + a resolver      your code does the lookup
+    a table of rows       List<SomeRecord>, with   extract() fills it; the
+                          NO @FillField            engine leaves it alone
+
+  --- 4. Run it, and read the SKIPPED list, not just the filled one ---
+
+  result.summary(fileName) tells you, in the user's language, what did not get
+  filled and why. There are only three reasons, and each points at a different
+  fix:
+
+    "the document does not mention it"
+        -> the model found nothing. Rename the field (step 2), or accept that
+           your document genuinely does not carry it.
+
+    "X is not one of A, B, C"
+        -> you used oneOf. Switch to an enum.
+
+    whatever your resolver returned
+        -> "no customer matches ..." or "3 customers match ... - choose one".
+           This is your lookup talking, not the model.
+
+  --- 5. If a value is right but the tooltip is empty ---
+
+  The tooltip reads "value taken from the document; the exact wording could not
+  be located" when the engine cannot find the value as written. Two normal
+  causes:
+
+    - The value was assembled from several lines. The engine says so:
+      "assembled from 5 lines of the document:" followed by the lines.
+    - The value is a mapping, not a quotation - ELECTRONICS for "Elektronika",
+      or 4712 for a company name. There is nothing to point at, and an empty
+      tooltip is the truthful answer.
+
+  A value genuinely present in the document but not located is worth reporting.
+
+  --- 6. What you do NOT have to do ---
+
+    - You do not write a parser for each supplier.
+    - You do not define regions, anchors or coordinates.
+    - You do not train or fine-tune anything.
+    - You do not change the engine. If you find yourself wanting to, you have
+      most likely hit step 2 or step 3.
+
+  --- A worked example: adapting the invoice draft to YOUR invoices ---
+
+  Say your invoices are German, say "Rechnungsnummer" and "Zahlbar bis", carry a
+  VAT rate, and your form has a supplier dropdown instead of a customer one. The
+  entire change:
+
+    public class RechnungDraft {
+
+        @FillField(component = "supplier", resolver = SupplierResolver.class)
+        private String supplierName;          // renamed: it is the sender now
+
+        @FillField(component = "invoiceNumber")
+        private String rechnungsnummer;       // the document's own word
+
+        @FillField(component = "dueDate")
+        private LocalDate zahlbarBis;
+
+        @FillField(component = "vatRate")
+        private BigDecimal vatRate;           // new field, new form component
+
+        @FillField(component = "totalAmount")
+        private BigDecimal gesamtbetrag;
+
+        private List<Position> positionen;    // the table, no @FillField
+    }
+
+  Plus one case in apply() per new component id, and a SupplierResolver that
+  looks up your supplier table. The engine, DocumentReader, the drop zone, the
+  markers and the tooltips are untouched.
+
+
+================================================================================
+  CHECKLIST
+================================================================================
+
+    [ ] tabforge-ai AND langchain4j-easy-rag in the pom
+    [ ] <multipart-config> on the Faces Servlet
+    [ ] Component ids written down from your existing form
+    [ ] A draft class: one field per component, boxed types, enums for choices
+    [ ] A FillResolver for every field the form stores as a code
+    [ ] handleDrop() in your bean: read -> extract -> fill -> loop
+    [ ] apply(componentId, value) - a switch, one case per field
+    [ ] isAiFilled / getSourceOf / clearMark for the markers
+    [ ] <p:fileUpload> with a nested <p:validateFile>
+    [ ] A busy indicator, because an image page takes 15 to 25 seconds
+    [ ] Drop a document whose data you KNOW and check the skipped list
+
+  Working code for every line above: tabforge-ai-demo, package ai.fill and
+  cdibeans/OrdersBean.java, cdibeans/ProductsCrudBean.java.
+
+
 
 ================================================================================
   PUTTING IT TOGETHER: ONE CHAT WINDOW FOR YOUR WHOLE APP
@@ -2171,6 +2844,29 @@
     Fails closed: with no role source, guarded tools are hidden and denied.
     See:      USE CASE 15.
 
+  @FillField                                             (see USE CASE 16)
+    Where:    on a field of a plain class that extract() fills
+    Purpose:  says which component of YOUR form this field may fill, and makes
+              the field a candidate for FillEngine.fill(...)
+    Attributes:
+      component - REQUIRED. The component id as it stands in your page, e.g.
+                  "totalAmount". It is just a label: the engine never resolves
+                  it, your own apply(componentId, value) does.
+      resolver  - a FillResolver bean, for a field the form stores as a code
+                  (a company NAME in the document, a customer ID in the form).
+                  Three outcomes: resolved / not found / ambiguous - and two of
+                  them refuse to fill the field.
+      oneOf     - allowed values, checked AFTER the model answered. Prefer an
+                  ENUM field instead: enum constants are put INTO the question,
+                  so the model maps "Elektronika" to ELECTRONICS by itself,
+                  while oneOf can only reject it afterwards.
+    Type rules: the field must be a boxed type (Integer, Double, BigDecimal),
+              NEVER a primitive. 0 and false are indistinguishable from values
+              that were really read, so a primitive cannot report that the
+              document was silent. The engine refuses one, naming the field.
+    Not on:   a List<...> of line items. A table is not one decision - leave
+              the annotation off and read the list yourself.
+
   @EasyRAG
     Where:    on an interface (alongside @EasyAIAssistant)
     Purpose:  loads documents for document-powered AI (static paths)
@@ -2242,6 +2938,15 @@
     SchemaDescriber.java        Reflection: target class -> JSON skeleton for the model
     ExtractionEngine.java       Prompt -> model -> JSON -> typed object (+ retry, validate)
     ExtractionException.java    Thrown when extraction or validation fails
+
+  dyntabs.ai.fill                                        (see USE CASE 16)
+    FillField.java              Marks a field that may fill a form component
+    FillEngine.java             Decides what may be filled, and from which line
+    FillResolver.java           Your lookup: document text -> a code the form stores
+    Resolution.java             resolved / not found / ambiguous
+    FilledField.java            componentId + value + the document line it came from
+    SkippedField.java           componentId + why it was left empty
+    FillResult.java             The two lists, and summary() for the user
 
   dyntabs.ai.activity                                    (see USE CASE 12)
     UserActivityEvent.java      Immutable timeline entry (verb, entities, tab)

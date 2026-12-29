@@ -355,6 +355,63 @@ Pairs with `flow()`: `.stepIf("escalate", ctx -> EasyAI.decide(ctx.inputText()).
 
 ⚠ **A decision model is a DEDICATED endpoint, not a chat completion.** OpenAI serves it at `POST {baseUrl}/decisions` (model `gpt-6-luna`); OpenAI-compatible CHAT providers such as Groq and DeepSeek do not implement it and return 404. LangChain4j also has Ollama (System One API, local and free) and TypeSafe, in their own modules. If the chat provider is not OpenAI, set `easyai.decision.api-key` and `easyai.decision.base-url` explicitly. Options: `Map<option, description>` when option codes are opaque. Escape hatch: `DecisionEngine.model(config)`. Requires no extra dependency.
 
+### 8d. Drop-to-Fill — a document fills a form you already have
+
+The stage AFTER `extract()`: extraction gives you a typed object, Drop-to-Fill decides which of its values a FORM may actually receive, and remembers the line of the document each one came from. Package `dyntabs.ai.fill`.
+
+```java
+public class InvoiceDraft {                      // a normal extract() target
+
+    @FillField(component = "customer", resolver = CustomerResolver.class)
+    private String billedTo;                     // document: a company NAME
+                                                 // form:     a customer ID
+    @FillField(component = "invoiceNumber") private String invoiceNumber;
+    @FillField(component = "dueDate")       private LocalDate dueDate;
+    @FillField(component = "totalAmount")   private BigDecimal totalAmount;
+    @FillField(component = "category")      private ProductCategory category;  // enum
+
+    private List<LineItem> items;                // a table: NO @FillField
+}
+
+@ApplicationScoped
+public class CustomerResolver implements FillResolver<Long> {
+    @Override public Resolution<Long> resolve(String fromDocument) {
+        List<Customer> hits = catalog.findByNameLike(fromDocument);
+        if (hits.size() == 1) return Resolution.of(hits.get(0).id(), hits.get(0).name());
+        if (hits.isEmpty())   return Resolution.notFound("no customer matches " + fromDocument);
+        return Resolution.ambiguous(hits.size() + " customers match - choose one");
+    }
+}
+```
+
+In the bean that handles the drop:
+
+```java
+@Inject private FillEngine fillEngine;
+
+InvoiceDraft draft = EasyAI.extract(InvoiceDraft.class).from(documentText);
+FillResult result = fillEngine.fill(draft, documentText);
+
+for (FilledField f : result.filled()) {
+    apply(f.componentId(), f.value());                // YOUR switch, one case per field
+    aiSource.put(f.componentId(), f.sourceText());    // the provenance tooltip
+}
+String message = result.summary("invoice.pdf");
+// "Filled 7 of 8 fields from invoice.pdf. description was left empty - the
+//  document does not mention it."
+```
+
+Rules that matter when writing a draft class:
+- **Boxed types only** (`Integer`, `Double`, `BigDecimal`) — a primitive cannot report that the document was silent, since `0` is indistinguishable from a value that was read. `FillEngine` throws naming the field.
+- **The field NAME is the prompt.** Only names and types reach the model; no annotation steers it. `billedTo` picks the right company off a page naming two.
+- **A closed set of values belongs in an enum**, not `oneOf`: enum constants go INTO the question (`"one of [ACCESSORIES, CLOTHING, ELECTRONICS, FITNESS]"`), so the model maps a foreign-language word itself. `oneOf` can only reject the answer afterwards.
+- **A table carries no `@FillField`** — `extract()` fills the list, you place the rows. `FillEngine.locate(text, value)` is public so those rows get tooltips too.
+- `FilledField.sourceText()` is the document's own wording (`"Rok za uplatu: 24.01.2027."`), not the stored value — dates and amounts are rendered in several formats (ISO, `dd.MM.yyyy.`, `3,500.00`, `3.500,00`) and the shortest matching line wins.
+
+`DocumentReader` (bytes → text, falling back to a vision model for a page that is a picture) is **demo code, not library code**: EasyAI has no vision capability yet. Copy it from `tabforge-ai-demo/src/main/java/ai/fill/DocumentReader.java`.
+
+Full step-by-step with three real documents: EasyAI guide, "USE CASE 16: Drop-to-Fill".
+
 ### 9. Live Event Stream — observe the AI as it works
 
 Get a live callback for each step the AI takes (tool call, result, agent start/finish), e.g. to drive a real-time UI activity panel. The library stays transport-agnostic — you decide where events go (SSE, WebSocket, log).

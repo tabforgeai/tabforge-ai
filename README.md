@@ -421,6 +421,62 @@ decision, and that is where it stays.
 
 ---
 
+## Drop-to-Fill — a document fills a form you already have
+
+A user drags an invoice onto your dialog and the fields fill themselves. Each filled field is **marked**, hovering it shows **the exact line of the document** the value came from, and a field the document never mentions **stays empty and says why**.
+
+You keep your form. You add **one class** that names the components you already have:
+
+```java
+public class InvoiceDraft {
+
+    @FillField(component = "customer", resolver = CustomerResolver.class)
+    private String billedTo;              // the document says a company name,
+                                          // the form stores an id — your resolver bridges it
+
+    @FillField(component = "invoiceNumber") private String invoiceNumber;
+    @FillField(component = "dueDate")       private LocalDate dueDate;
+    @FillField(component = "totalAmount")   private BigDecimal totalAmount;
+
+    private List<LineItem> items;         // a table is not one decision: no @FillField,
+                                          // extract() still fills it
+}
+```
+
+and four lines in the bean that handles the drop:
+
+```java
+String text = documentReader.read(bytes, fileName).text();      // .docx, .pdf, .txt — or a scan
+InvoiceDraft draft = EasyAI.extract(InvoiceDraft.class).from(text);
+FillResult result = fillEngine.fill(draft, text);
+
+for (FilledField f : result.filled()) {
+    apply(f.componentId(), f.value());       // your switch: one case per field
+    aiSource.put(f.componentId(), f.sourceText());   // the provenance tooltip
+}
+```
+
+Dropping the demo's `samples/faktura_djordjevic.docx` — a Serbian invoice with European dates and amounts — gives:
+
+| form field | value | tooltip (the document's own line) |
+|---|---|---|
+| `customer` | `4712` | `Naziv firme: Đorđević Trgovina d.o.o.` |
+| `dueDate` | `24.01.2027` | `Rok za uplatu: 24.01.2027.` |
+| `totalAmount` | `3500.00` | `3.500,00 RSD` |
+| `description` | *(empty)* | — *the document does not mention it* |
+
+`customer` is an id the document never contains — your resolver produced it, and the tooltip still points at the line the lookup started from. `totalAmount` is the stated total, not the first money-shaped string on the page.
+
+**What it refuses to do** is the point. A primitive field is rejected outright at startup of the call, because `int quantity = 0` cannot say *"the document was silent"* — and a field filled with an invented zero, wearing a marker that claims a machine read it, is worse than an empty one. Values that are not in the component's allowed set are skipped with the reason. The marker disappears the instant a human edits the field.
+
+**A page with no text layer** costs you nothing: it is rendered and handed to a vision model that is asked for the page's *text*, so extraction, resolvers and tooltips all work unchanged. Budget 15–25 seconds and show a busy indicator.
+
+**Your own documents** need no templates, coordinates, per-vendor parsers or training — only the engine's one real input: *the field name is the prompt.* Name it `billedTo`, not `company`, and the model knows which of the two firms on the page you mean.
+
+*(Step-by-step, with three real documents followed line by line and a section on adapting it to your own: EasyAI guide, "USE CASE 16: Drop-to-Fill".)*
+
+---
+
 ## One chat window for your whole app
 
 A common first question: *"there are six capabilities — does my app need six chat boxes?"* **No.** A real app has **one** chat window (the template's AI panel); the demo shows each capability in its own panel only because it's a **gallery**, not a blueprint.
