@@ -171,7 +171,8 @@ gh release create v4.1.0 --title "TabForge AI 4.1.0" --notes-file notes.md
 For `pf-modern-template`, and only there, attach the layout archive:
 
 ```bash
-mvn clean package                                    # builds target/pf-modern-template-4.1.0-layout.zip
+# assembly:single is NOT bound to a phase, so plain `mvn clean package` builds no archive
+mvn clean package assembly:single                    # builds target/pf-modern-template-4.1.0-layout.zip
 gh release create v4.1.0 target/pf-modern-template-4.1.0-layout.zip \
     --repo tabforgeai/pf-modern-template --title "..." --notes-file notes.md
 ```

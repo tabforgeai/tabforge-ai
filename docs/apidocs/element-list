@@ -8,6 +8,7 @@ dyntabs.ai.cdi
 dyntabs.ai.decision
 dyntabs.ai.event
 dyntabs.ai.extract
+dyntabs.ai.fill
 dyntabs.ai.flow
 dyntabs.ai.rag
 dyntabs.ai.security
