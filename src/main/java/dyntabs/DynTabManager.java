@@ -89,15 +89,15 @@ public class DynTabManager implements Serializable {
 
     public DynTabManager() {
         super();
-        log.info("DynTabManager constructor!");
+        log.debug("DynTabManager constructor!");
     }
 
     @PostConstruct
     public void init() {
-        log.info("DynTabManager init() begin");
+        log.debug("DynTabManager init() begin");
         // Tab initialization is now done in DynTabTracker.init()
         // Here we only log that DynTabManager is ready
-        log.info("DynTabManager init() end");
+        log.debug("DynTabManager init() end");
     }
 
     /**

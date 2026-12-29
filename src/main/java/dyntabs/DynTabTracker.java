@@ -208,11 +208,11 @@ public class DynTabTracker implements Serializable {
 
     @PostConstruct
     public void init() {
-        log.info("Tracker init()");
+        log.debug("Tracker init()");
 
         // Get the initial tab names from the configuration
         List<String> initialTabNames = config().getInitialTabNames();
-        log.info("Tracker init(), initialTabNames = {}", initialTabNames);
+        log.debug("Tracker init(), initialTabNames = {}", initialTabNames);
 
         for (String tabName : initialTabNames) {
             // First create the tabId, then activate TabScope BEFORE the createTab() call.
@@ -271,7 +271,7 @@ public class DynTabTracker implements Serializable {
         // initial tab, and code executing after init() on the same
         // thread would use the wrong tab context.
         TabScopedContextHolder.clearCurrentTabId();
-        log.info("DynTabTracker init() end");
+        log.debug("DynTabTracker init() end");
     }
 
     /**
